@@ -260193,6 +260193,40 @@ typedef struct{
   KeyContext *writeCtx;
 }CodecContext;
 
+/* Backend cipher function table. Each crypto backend (OpenSSL / openHiTLS)
+ * instantiates its own table inside its section; the business logic in
+ * hw_codec.c calls through CodecVtable only, so it stays completely
+ * backend-agnostic. */
+typedef struct CodecVtable CodecVtable;
+struct CodecVtable{
+  void (*active)(void);
+  void (*deactive)(void);
+  int  (*getRandom)(Buffer *buffer);
+  void *(*getCipher)(const char *cipherName);
+  int  (*freeCipher)(void *cipher);
+  const char *(*getCipherName)(void *cipher);
+  int  (*getKeySize)(void *cipher);
+  int  (*getInitVectorSize)(void *cipher);
+  int  (*getBlockSize)(void *cipher);
+  void *(*getCtx)(void *cipher, int mode, unsigned char *key, unsigned char *initVector);
+  int  (*cipher)(void *iCtx, Buffer *input, unsigned char *output);
+  void (*freeCtx)(void *iCtx);
+  int  (*getHmacSize)(KeyContext *keyCtx);
+  int  (*hmac)(Buffer *key, Buffer *input1, Buffer *input2, Buffer *output, int hmacAlgo);
+  void (*kdf)(Buffer *password, Buffer *salt, int workfactor, Buffer *key, int kdfAlgo);
+};
+
+extern CodecVtable g_opensslCodecOps;
+extern CodecVtable g_openhitlsCodecOps;
+
+/* Compile-time backend selection: openHiTLS (when SQLITE_USE_OPENHITLS
+ * is defined) or OpenSSL (default). */
+#ifdef SQLITE_USE_OPENHITLS
+#define g_codecOps g_openhitlsCodecOps
+#else
+#define g_codecOps g_opensslCodecOps
+#endif
+
 /************** End file hw_codec.h *****************************************/
 /************** Begin file hw_codec_openssl.c *******************************/
 #ifndef SQLITE_USE_OPENHITLS
@@ -260378,6 +260412,24 @@ CODEC_STATIC void opensslKdf(Buffer *password, Buffer *salt, int workfactor, Buf
   }
 }
 
+CodecVtable g_opensslCodecOps = {
+  opensslActive,
+  opensslDeactive,
+  opensslGetRandom,
+  opensslGetCipher,
+  opensslFreeCipher,
+  opensslGetCipherName,
+  opensslGetKeySize,
+  opensslGetInitVectorSize,
+  opensslGetBlockSize,
+  opensslGetCtx,
+  opensslCipher,
+  opensslFreeCtx,
+  opensslGetHmacSize,
+  opensslHmac,
+  opensslKdf
+};
+
 #endif /* !SQLITE_USE_OPENHITLS */
 /************** End file hw_codec_openssl.c *********************************/
 /************** Begin file hw_codec_openhitls.c *******************************/
@@ -260457,29 +260509,30 @@ static CRYPT_MAC_AlgId KdfAlgoToMacId(int kdfAlgo){
   }
 }
 
-unsigned int openhitls_init_count = 0;
+/* Opaque cipher handle used by the shared codec. The algorithm id is carried
+ * together with the real cipher context so that per-algorithm behavior can be
+ * decided at Cipher() time (e.g. AEAD/GCM must skip CipherFinal). The shared
+ * code only sees this as a void* handle, so upper layers stay transparent. */
+typedef struct OpenhitlsCipherWrap {
+  CRYPT_EAL_CipherCtx *ctx;      /* real cipher context */
+  CRYPT_CIPHER_AlgId  algId;     /* algorithm id, e.g. CRYPT_CIPHER_AES256_GCM */
+} OpenhitlsCipherWrap;
+
 sqlite3_mutex *openhitls_random_mutex = NULL;
 
 CODEC_STATIC void openhitlsActive(){
   sqlite3_mutex_enter(sqlite3_mutex_alloc(SQLITE_MUTEX_STATIC_MASTER));
 
-    CRYPT_EAL_Init(CRYPT_EAL_INIT_ALL);
-
-  if(openhitls_random_mutex == NULL){
+  CRYPT_EAL_Init(CRYPT_EAL_INIT_ALL);
+  if(openhitls_random_mutex==NULL){
     openhitls_random_mutex = sqlite3_mutex_alloc(SQLITE_MUTEX_FAST);
   }
-  openhitls_init_count++;
 
   sqlite3_mutex_leave(sqlite3_mutex_alloc(SQLITE_MUTEX_STATIC_MASTER));
   return;
 }
 
 CODEC_STATIC void openhitlsDeactive(){
-  sqlite3_mutex_enter(sqlite3_mutex_alloc(SQLITE_MUTEX_STATIC_MASTER));
-
-  openhitls_init_count--;
-
-  sqlite3_mutex_leave(sqlite3_mutex_alloc(SQLITE_MUTEX_STATIC_MASTER));
   return;
 }
 
@@ -260534,7 +260587,8 @@ CODEC_STATIC int openhitlsGetBlockSize(void *cipher){
 }
 
 CODEC_STATIC void *openhitlsGetCtx(void *cipher, int mode, unsigned char *key, unsigned char *initVector){
-  CRYPT_EAL_CipherCtx *ctx = CRYPT_EAL_CipherNewCtx(CIPHER_PTR_TO_ID(cipher));
+  CRYPT_CIPHER_AlgId algId = CIPHER_PTR_TO_ID(cipher);
+  CRYPT_EAL_CipherCtx *ctx = CRYPT_EAL_CipherNewCtx(algId);
   if(ctx==NULL){
     return NULL;
   }
@@ -260546,13 +260600,21 @@ CODEC_STATIC void *openhitlsGetCtx(void *cipher, int mode, unsigned char *key, u
     CRYPT_EAL_CipherFreeCtx(ctx);
     return NULL;
   }
-  return (void *)ctx;
+  OpenhitlsCipherWrap *wrap = (OpenhitlsCipherWrap *)sqlite3Malloc(sizeof(OpenhitlsCipherWrap));
+  if(wrap==NULL){
+    CRYPT_EAL_CipherFreeCtx(ctx);
+    return NULL;
+  }
+  wrap->ctx = ctx;
+  wrap->algId = algId;
+  return (void *)wrap;
 }
 
 CODEC_STATIC int openhitlsCipher(void *iCtx, Buffer *input, unsigned char *output){
+  OpenhitlsCipherWrap *wrap = (OpenhitlsCipherWrap *)iCtx;
+  CRYPT_EAL_CipherCtx *ctx = wrap->ctx;
   uint32_t outputLen = 0;
   uint32_t cipherLen = (uint32_t)input->bufferSize;
-  CRYPT_EAL_CipherCtx *ctx = (CRYPT_EAL_CipherCtx *)iCtx;
   int32_t rc = CRYPT_EAL_CipherUpdate(ctx, input->buffer, (uint32_t)input->bufferSize,
                                 output, &cipherLen);
   if(rc != CRYPT_SUCCESS){
@@ -260560,17 +260622,28 @@ CODEC_STATIC int openhitlsCipher(void *iCtx, Buffer *input, unsigned char *outpu
   }
   outputLen += cipherLen;
   output += cipherLen;
-  cipherLen = (uint32_t)input->bufferSize;
-  (void)CRYPT_EAL_CipherFinal(ctx, output, &cipherLen);
-  outputLen += cipherLen;
+  if(wrap->algId != CRYPT_CIPHER_AES256_GCM){
+    cipherLen = (uint32_t)input->bufferSize - cipherLen;
+    rc = CRYPT_EAL_CipherFinal(ctx, output, &cipherLen);
+    if(rc != CRYPT_SUCCESS){
+      sqlite3_log(SQLITE_ERROR, "openhitls: CipherFinal failed, rc=%d", (int)rc);
+      return SQLITE_ERROR;
+    }
+    outputLen += cipherLen;
+  }
   if((int)outputLen != input->bufferSize){
     return SQLITE_ERROR;
   }
   return SQLITE_OK;
 }
 
-CODEC_STATIC void openhitlsFreeCtx(void *ctx){
-  CRYPT_EAL_CipherFreeCtx((CRYPT_EAL_CipherCtx *)ctx);
+CODEC_STATIC void openhitlsFreeCtx(void *iCtx){
+  OpenhitlsCipherWrap *wrap = (OpenhitlsCipherWrap *)iCtx;
+  if(wrap==NULL){
+    return;
+  }
+  CRYPT_EAL_CipherFreeCtx(wrap->ctx);
+  sqlite3_free(wrap);
 }
 
 CODEC_STATIC int GetHmacSize(int hmacAlgo){
@@ -260596,12 +260669,31 @@ CODEC_STATIC int openhitlsHmac(Buffer *key, Buffer *input1, Buffer *input2, Buff
   if(ctx==NULL){
     return SQLITE_ERROR;
   }
-  (void)CRYPT_EAL_MacInit(ctx, key->buffer, (uint32_t)key->bufferSize);
-  (void)CRYPT_EAL_MacUpdate(ctx, input1->buffer, (uint32_t)input1->bufferSize);
-  (void)CRYPT_EAL_MacUpdate(ctx, input2->buffer, (uint32_t)input2->bufferSize);
+  int32_t rc = CRYPT_EAL_MacInit(ctx, key->buffer, (uint32_t)key->bufferSize);
+  if(rc != CRYPT_SUCCESS){
+    CRYPT_EAL_MacFreeCtx(ctx);
+    sqlite3_log(SQLITE_ERROR, "openhitls: MacInit failed, rc=%d", (int)rc);
+    return SQLITE_ERROR;
+  }
+  rc = CRYPT_EAL_MacUpdate(ctx, input1->buffer, (uint32_t)input1->bufferSize);
+  if(rc != CRYPT_SUCCESS){
+    CRYPT_EAL_MacFreeCtx(ctx);
+    sqlite3_log(SQLITE_ERROR, "openhitls: MacUpdate(input1) failed, rc=%d", (int)rc);
+    return SQLITE_ERROR;
+  }
+  rc = CRYPT_EAL_MacUpdate(ctx, input2->buffer, (uint32_t)input2->bufferSize);
+  if(rc != CRYPT_SUCCESS){
+    CRYPT_EAL_MacFreeCtx(ctx);
+    sqlite3_log(SQLITE_ERROR, "openhitls: MacUpdate(input2) failed, rc=%d", (int)rc);
+    return SQLITE_ERROR;
+  }
   output->bufferSize = GetHmacSize(hmacAlgo);
-  (void)CRYPT_EAL_MacFinal(ctx, output->buffer, (uint32_t *)&output->bufferSize);
+  rc = CRYPT_EAL_MacFinal(ctx, output->buffer, (uint32_t *)&output->bufferSize);
   CRYPT_EAL_MacFreeCtx(ctx);
+  if(rc != CRYPT_SUCCESS){
+    sqlite3_log(SQLITE_ERROR, "openhitls: MacFinal failed, rc=%d", (int)rc);
+    return SQLITE_ERROR;
+  }
   return SQLITE_OK;
 }
 
@@ -260653,34 +260745,32 @@ CODEC_STATIC void openhitlsKdf(Buffer *password, Buffer *salt, int workfactor, B
   params[idx].valueLen = 0;
   params[idx].valueType = 0;
 
-  (void)CRYPT_EAL_KdfSetParam(ctx, params);
-  (void)CRYPT_EAL_KdfDerive(ctx, key->buffer, (uint32_t)key->bufferSize);
+  CRYPT_EAL_KdfSetParam(ctx, params);
+  CRYPT_EAL_KdfDerive(ctx, key->buffer, (uint32_t)key->bufferSize);
   CRYPT_EAL_KdfFreeCtx(ctx);
 }
+
+CodecVtable g_openhitlsCodecOps = {
+  openhitlsActive,
+  openhitlsDeactive,
+  openhitlsGetRandom,
+  openhitlsGetCipher,
+  openhitlsFreeCipher,
+  openhitlsGetCipherName,
+  openhitlsGetKeySize,
+  openhitlsGetInitVectorSize,
+  openhitlsGetBlockSize,
+  openhitlsGetCtx,
+  openhitlsCipher,
+  openhitlsFreeCtx,
+  openhitlsGetHmacSize,
+  openhitlsHmac,
+  openhitlsKdf
+};
 
 #endif  /* SQLITE_USE_OPENHITLS */
 /************** End file hw_codec_openhitls.c *******************************/
 /************** Begin file hw_codec.c ***************************************/
-
-/* Compile-time backend selection: openHiTLS (when SQLITE_USE_OPENHITLS
- * is defined) or OpenSSL (default). */
-#ifdef SQLITE_USE_OPENHITLS
-#define opensslActive             openhitlsActive
-#define opensslDeactive           openhitlsDeactive
-#define opensslGetRandom          openhitlsGetRandom
-#define opensslGetCipher          openhitlsGetCipher
-#define opensslFreeCipher         openhitlsFreeCipher
-#define opensslGetCipherName      openhitlsGetCipherName
-#define opensslGetKeySize         openhitlsGetKeySize
-#define opensslGetInitVectorSize  openhitlsGetInitVectorSize
-#define opensslGetBlockSize       openhitlsGetBlockSize
-#define opensslGetCtx             openhitlsGetCtx
-#define opensslCipher             openhitlsCipher
-#define opensslFreeCtx            openhitlsFreeCtx
-#define opensslGetHmacSize        openhitlsGetHmacSize
-#define opensslHmac               openhitlsHmac
-#define opensslKdf                openhitlsKdf
-#endif
 
 #include "securec.h"
 
@@ -260813,7 +260903,7 @@ CODEC_STATIC void sqlite3CodecFreeKeyContext(KeyContext *keyCtx){
   }
   sqlite3CodecClearDeriveKey(keyCtx);
   sqlite3CodecClearPassword(keyCtx);
-  (void)opensslFreeCipher(keyCtx->codecConst.cipher);
+  (void)g_codecOps.freeCipher(keyCtx->codecConst.cipher);
   (void)memset_s(keyCtx, sizeof(KeyContext), 0, KEY_CONTEXT_HEAD_SIZE);
 }
 
@@ -260924,7 +261014,7 @@ CODEC_STATIC int sqlite3CodecDeriveKey(CodecContext *ctx, OperateContext whichKe
     salt.bufferSize = SALT_SIZE;
     key.buffer = keyCtx->key;
     key.bufferSize = keyCtx->codecConst.keySize;
-    opensslKdf(&password, &salt, keyCtx->iter, &key, keyCtx->codecConst.kdfAlgo);
+    g_codecOps.kdf(&password, &salt, keyCtx->iter, &key, keyCtx->codecConst.kdfAlgo);
     keyCtx->keyInfo[0] = 'x';
     keyCtx->keyInfo[1] = '\'';
     sqlite3CodecBin2Hex(keyCtx->key, keyCtx->codecConst.keySize, keyCtx->keyInfo + 2);
@@ -260944,7 +261034,7 @@ CODEC_STATIC int sqlite3CodecDeriveKey(CodecContext *ctx, OperateContext whichKe
   hmacSalt.bufferSize = SALT_SIZE;
   hmacKey.buffer = keyCtx->hmacKey;
   hmacKey.bufferSize = keyCtx->codecConst.keySize;
-  opensslKdf(&hmacPassword, &hmacSalt, HMAC_ITER, &hmacKey, keyCtx->codecConst.kdfAlgo);
+  g_codecOps.kdf(&hmacPassword, &hmacSalt, HMAC_ITER, &hmacKey, keyCtx->codecConst.kdfAlgo);
   keyCtx->deriveFlag = 1;
   // rekey may holds null secondKeyCtx
   if(secondKeyCtx != NULL && sqlite3CodecKeyCtxCmp(keyCtx, secondKeyCtx)){
@@ -260968,20 +261058,20 @@ CODEC_STATIC int sqlite3CodecDeriveKey(CodecContext *ctx, OperateContext whichKe
 // This function may clear key derive infos
 CODEC_STATIC int sqlite3CodecSetCodecConstant(KeyContext *keyCtx, const char *cipherName){
   if(keyCtx->codecConst.cipher){
-    if(sqlite3StrICmp(cipherName, opensslGetCipherName(keyCtx->codecConst.cipher)) == 0){
+    if(sqlite3StrICmp(cipherName, g_codecOps.getCipherName(keyCtx->codecConst.cipher)) == 0){
       return SQLITE_OK;
     }
   }
   sqlite3CodecClearDeriveKey(keyCtx);
-  void *cipher = opensslGetCipher(cipherName);
+  void *cipher = g_codecOps.getCipher(cipherName);
   if(cipher != NULL){
     keyCtx->codecConst.cipher = cipher;
   } else {
     return SQLITE_ERROR;
   }
-  keyCtx->codecConst.keySize = opensslGetKeySize(keyCtx->codecConst.cipher);
+  keyCtx->codecConst.keySize = g_codecOps.getKeySize(keyCtx->codecConst.cipher);
   keyCtx->codecConst.keyInfoSize = (keyCtx->codecConst.keySize + SALT_SIZE) * 2 + 3;
-  keyCtx->codecConst.initVectorSize = opensslGetInitVectorSize(keyCtx->codecConst.cipher);
+  keyCtx->codecConst.initVectorSize = g_codecOps.getInitVectorSize(keyCtx->codecConst.cipher);
   return SQLITE_OK;
 }
 
@@ -261190,8 +261280,8 @@ CODEC_STATIC int sqlite3CodecSetPassword(KeyContext *keyCtx, const void *zKey, i
 // You should clear key derive infos and password infos before you call this function
 CODEC_STATIC int sqlite3CodecSetHmacAlgorithm(KeyContext *keyCtx, int hmacAlgo){
   keyCtx->codecConst.hmacAlgo = hmacAlgo;
-  keyCtx->codecConst.hmacSize = opensslGetHmacSize(keyCtx);
-  int cipherBlockSize = opensslGetBlockSize(keyCtx->codecConst.cipher);
+  keyCtx->codecConst.hmacSize = g_codecOps.getHmacSize(keyCtx);
+  int cipherBlockSize = g_codecOps.getBlockSize(keyCtx->codecConst.cipher);
   int blockSize = cipherBlockSize;
   while(blockSize < MIN_BLOCK_SIZE){
     blockSize += cipherBlockSize;
@@ -261386,7 +261476,7 @@ CODEC_STATIC int sqlite3CodecHmac(KeyContext *ctx, Pgno pgno, int bufferSize, un
   Buffer outputBuffer;
   outputBuffer.buffer = output;
   outputBuffer.bufferSize = 0;
-  int rc = opensslHmac(&key, &input1, &input2, &outputBuffer, ctx->codecConst.hmacAlgo);
+  int rc = g_codecOps.hmac(&key, &input1, &input2, &outputBuffer, ctx->codecConst.hmacAlgo);
   if(rc != SQLITE_OK || outputBuffer.bufferSize != ctx->codecConst.hmacSize){
     return SQLITE_ERROR;
   }
@@ -261449,16 +261539,16 @@ CODEC_STATIC int sqlite3CodecEncryptData(CodecContext *ctx, OperateContext which
   Buffer initVector;
   initVector.buffer = output + inputBuffer.bufferSize;
   initVector.bufferSize = keyCtx->codecConst.initVectorSize;
-  rc = opensslGetRandom(&initVector);
+  rc = g_codecOps.getRandom(&initVector);
   if(rc != SQLITE_OK){
     return rc;
   }
-  void *cipherCtx = opensslGetCtx(keyCtx->codecConst.cipher, CODEC_OPERATION_ENCRYPT, keyCtx->key, initVector.buffer);
+  void *cipherCtx = g_codecOps.getCtx(keyCtx->codecConst.cipher, CODEC_OPERATION_ENCRYPT, keyCtx->key, initVector.buffer);
   if(cipherCtx == NULL){
     return SQLITE_ERROR;
   }
-  rc = opensslCipher(cipherCtx, &inputBuffer, output);
-  opensslFreeCtx(cipherCtx);
+  rc = g_codecOps.cipher(cipherCtx, &inputBuffer, output);
+  g_codecOps.freeCtx(cipherCtx);
   if(rc != SQLITE_OK){
     return rc;
   }
@@ -261507,12 +261597,12 @@ CODEC_STATIC int sqlite3CodecDecryptData(CodecContext *ctx, OperateContext which
       return pgno == 1 ? SQLITE_NOTADB : SQLITE_ERROR;
     }
     unsigned char *initVector = input + inputBuffer.bufferSize;
-    void *cipherCtx = opensslGetCtx(keyCtx->codecConst.cipher, CODEC_OPERATION_DECRYPT, keyCtx->key, initVector);
+    void *cipherCtx = g_codecOps.getCtx(keyCtx->codecConst.cipher, CODEC_OPERATION_DECRYPT, keyCtx->key, initVector);
     if(cipherCtx == NULL){
       return SQLITE_ERROR;
     }
-    rc = opensslCipher(cipherCtx, &inputBuffer, output);
-    opensslFreeCtx(cipherCtx);
+    rc = g_codecOps.cipher(cipherCtx, &inputBuffer, output);
+    g_codecOps.freeCtx(cipherCtx);
     if(rc != SQLITE_OK){
       return rc;
     }
@@ -261604,7 +261694,7 @@ void sqlite3CodecDetach(void *ctx){
   if(ctx != NULL){
     sqlite3CodecFreeContext((CodecContext *)ctx);
     sqlite3_free(ctx);
-    opensslDeactive();
+    g_codecOps.deactive();
   }
   return;
 }
@@ -261738,7 +261828,7 @@ int sqlite3CodecInitCtx(Btree *p, const void *pKey, int nKey, CodecParameter *pa
     sqlite3_free(ctx);
     return SQLITE_ERROR;
   }
-  opensslActive();
+  g_codecOps.active();
   int rc = sqlite3CodecInitContext(ctx, p, pKey, nKey, parm);
   if(rc != SQLITE_OK){
     sqlite3_free(ctx);
@@ -261752,7 +261842,7 @@ int sqlite3CodecInitCtx(Btree *p, const void *pKey, int nKey, CodecParameter *pa
     Buffer salt;
     salt.buffer = ctx->salt;
     salt.bufferSize = SALT_SIZE;
-    rc = opensslGetRandom(&salt);
+    rc = g_codecOps.getRandom(&salt);
     if(rc != SQLITE_OK){
       sqlite3CodecFreeContext(ctx);
       sqlite3_free(ctx);
@@ -262221,7 +262311,7 @@ rekey_write_finished:
 
 CODEC_STATIC int sqlite3CodecGetHmacReserveSize(CodecParameter *param){
   int hmacSize = GetHmacSize(param->hmacAlgo);
-  int cipherBlockSize = opensslGetBlockSize(opensslGetCipher(sqlite3CodecGetDefaultAttachCipher(param)));
+  int cipherBlockSize = g_codecOps.getBlockSize(g_codecOps.getCipher(sqlite3CodecGetDefaultAttachCipher(param)));
   int blockSize = cipherBlockSize;
   while(blockSize < MIN_BLOCK_SIZE){
     blockSize += cipherBlockSize;
@@ -262578,11 +262668,11 @@ CODEC_STATIC int sqlite3CodecRekeyPragma(CodecParameter *rekeyParm, Parse *parse
       }
       rekeyParm->reserveSize = sqlite3CodecGetHmacReserveSize(rekeyParm);
     }else{
-      void *sslCipher = opensslGetCipher(sqlite3CodecGetDefaultAttachCipher(rekeyParm));
+      void *sslCipher = g_codecOps.getCipher(sqlite3CodecGetDefaultAttachCipher(rekeyParm));
       if(sslCipher == NULL){
         goto PRAGMA_ERROR;
       }
-      sqlite3CodecReturnPragmaResult(parse, "codec_rekey_cipher", opensslGetCipherName(sslCipher));
+      sqlite3CodecReturnPragmaResult(parse, "codec_rekey_cipher", g_codecOps.getCipherName(sslCipher));
     }
   }else if(sqlite3StrICmp(zLeft, "codec_rekey_kdf_iter") == 0){
     if(zRight){
@@ -262682,7 +262772,7 @@ int sqlite3CodecPragma(sqlite3 *db, int iDb, Parse *parse, const char *zLeft, co
       sqlite3BtreeSetPageSize(p, ctx->readCtx->codecConst.cipherPageSize, ctx->readCtx->codecConst.reserveSize, 0);
       sqlite3_mutex_leave(db->mutex);
     }else{
-      sqlite3CodecReturnPragmaResult(parse, "codec_cipher", opensslGetCipherName(ctx->writeCtx->codecConst.cipher));
+      sqlite3CodecReturnPragmaResult(parse, "codec_cipher", g_codecOps.getCipherName(ctx->writeCtx->codecConst.cipher));
     }
   }else if(sqlite3StrICmp(zLeft, "codec_kdf_iter") == 0){
     if(zRight){
