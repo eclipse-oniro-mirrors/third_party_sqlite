@@ -91,8 +91,8 @@ static void UtEnableBinlogForSearch()
         .callbackCtx = nullptr,
         .binlogDirPath = nullptr,
     };
-    EXPECT_EQ(sqlite3_db_config(db, SQLITE_DBCONFIG_ENABLE_BINLOG, &cfg), SQLITE_OK);
-    ASSERT_NE(db, nullptr);
+    EXPECT_EQ(sqlite3_db_config(db_search_write, SQLITE_DBCONFIG_ENABLE_BINLOG, &cfg), SQLITE_OK);
+    ASSERT_NE(db_search_write, nullptr);
     EXPECT_EQ(sqlite3_open_v2(TEST_DB, &db_search_read,
         SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nullptr), SQLITE_OK);
     Sqlite3BinlogConfig cfg = {
@@ -104,8 +104,8 @@ static void UtEnableBinlogForSearch()
         .callbackCtx = nullptr,
         .binlogDirPath = nullptr,
     };
-    EXPECT_EQ(sqlite3_db_config(db_search, SQLITE_DBCONFIG_ENABLE_BINLOG, &cfg), SQLITE_OK);
-    ASSERT_NE(db, nullptr);
+    EXPECT_EQ(sqlite3_db_config(db_search_read, SQLITE_DBCONFIG_ENABLE_BINLOG, &cfg), SQLITE_OK);
+    ASSERT_NE(db_search_read, nullptr);
 }
 
 static int UtQueryResult(void *data, int argc, char **argv, char **azColName)
@@ -1229,5 +1229,97 @@ HWTEST_F(SqliteBinlogTest, Sqlite_Binlog_SearchDataTest010, TestSize.Level1)
     EXPECT_TRUE(foundDelete);
     EXPECT_EQ(sqlite3_free_search_data_binlog(db_search_read, &rs), SQLITE_OK);
     EXPECT_TRUE(rs == nullptr);
+}
+
+static std::string g_schemaReloadTableName;
+
+static MonitorTablesConfig *InitSchemaReloadMonitorConfig(const char *, const char *)
+{
+    return InitMonitorConfig(g_schemaReloadTableName.c_str());
+}
+
+/**
+ * @tc.name: Sqlite_Binlog_SearchDataTest011
+ * @tc.desc: test search result tableName survives a schema reload (issue #534)
+ * @tc.type: FUNC
+ */
+HWTEST_F(SqliteBinlogTest, Sqlite_Binlog_SearchDataTest011, TestSize.Level1)
+{
+    UtEnableBinlogForSearch();
+    /**
+     * @tc.steps: step1. create a table whose name is longer than the lookaside
+     * slot, so Table.zName is heap memory, and log one row
+     * @tc.expected: step1. ok
+     */
+    g_schemaReloadTableName.clear();
+    for (int i = 0; i < 2000; i++) {
+        g_schemaReloadTableName.push_back(static_cast<char>('a' + (i % 26)));
+    }
+    std::string churnTableName = g_schemaReloadTableName;
+    churnTableName[0] = (churnTableName[0] == 'a') ? 'b' : 'a';
+
+    EXPECT_EQ(sqlite3_set_json_parse_callback_binlog(db_search_write, InitSchemaReloadMonitorConfig), SQLITE_OK);
+    EXPECT_EQ(sqlite3_set_xChange_callback_binlog(db_search_write, XChangeCallbackHelper), SQLITE_OK);
+    std::string sql = "create table " + g_schemaReloadTableName + " (id int primary key, name text);";
+    EXPECT_EQ(sqlite3_exec(db_search_write, sql.c_str(), nullptr, nullptr, nullptr), SQLITE_OK);
+    sql = "insert into " + g_schemaReloadTableName + " values (1, 'issue534');";
+    EXPECT_EQ(sqlite3_exec(db_search_write, sql.c_str(), nullptr, nullptr, nullptr), SQLITE_OK);
+
+    /**
+     * @tc.steps: step2. get search data and locate the row of that table
+     * @tc.expected: step2. ok
+     */
+    sqlite3 *backupDb = nullptr;
+    EXPECT_EQ(sqlite3_open_v2(TEST_BACKUP_DB, &backupDb,
+        SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nullptr), SQLITE_OK);
+    ASSERT_NE(backupDb, nullptr);
+    BinlogSearchResultSet *rs = nullptr;
+    EXPECT_EQ(sqlite3_get_search_data_binlog(db_search_read, backupDb, &rs), SQLITE_OK);
+    ASSERT_NE(rs, nullptr);
+    int target = -1;
+    for (int i = 0; i < rs->row_count; i++) {
+        if (rs->results[i].tableName != nullptr && g_schemaReloadTableName == rs->results[i].tableName) {
+            target = i;
+            break;
+        }
+    }
+    ASSERT_GE(target, 0);
+
+    /**
+     * @tc.steps: step3. another connection commits DDL, then this connection
+     * touches sqlite_master so that it reloads the schema and frees the old
+     * Table together with its zName
+     * @tc.expected: step3. ok
+     */
+    sqlite3 *churnDb = nullptr;
+    EXPECT_EQ(sqlite3_open_v2(TEST_DB, &churnDb,
+        SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nullptr), SQLITE_OK);
+    ASSERT_NE(churnDb, nullptr);
+    EXPECT_EQ(sqlite3_exec(churnDb, "create table issue534_schema_churn (x);",
+        nullptr, nullptr, nullptr), SQLITE_OK);
+    sqlite3_close_v2(churnDb);
+    EXPECT_EQ(sqlite3_exec(db_search_read, "select count(*) from sqlite_master;",
+        nullptr, nullptr, nullptr), SQLITE_OK);
+
+    /**
+     * @tc.steps: step4. drop the reloaded table and create a same sized table
+     * with a different name, so that a borrowed tableName would read the new
+     * name instead of the original one
+     * @tc.expected: step4. ok
+     */
+    sql = "drop table " + g_schemaReloadTableName + ";";
+    EXPECT_EQ(sqlite3_exec(db_search_read, sql.c_str(), nullptr, nullptr, nullptr), SQLITE_OK);
+    sql = "create table " + churnTableName + " (x);";
+    EXPECT_EQ(sqlite3_exec(db_search_read, sql.c_str(), nullptr, nullptr, nullptr), SQLITE_OK);
+
+    /**
+     * @tc.steps: step5. the result set is still alive; its tableName must still
+     * be the original table name
+     * @tc.expected: step5. tableName is unchanged
+     */
+    EXPECT_STREQ(rs->results[target].tableName, g_schemaReloadTableName.c_str());
+    EXPECT_EQ(sqlite3_free_search_data_binlog(db_search_read, &rs), SQLITE_OK);
+    EXPECT_TRUE(rs == nullptr);
+    sqlite3_close_v2(backupDb);
 }
 }  // namespace BinlogTest

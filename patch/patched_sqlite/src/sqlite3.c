@@ -264983,7 +264983,6 @@ SQLITE_PRIVATE int sqlite3BinlogGetSearchFieldDataForSearch(sqlite3 *db, Table *
   }
   sqlite3_free(pSharedBuffer);
   res->nCol = pTab->nCol;
-  res->tableName = pTab->zName;
   return SQLITE_OK;
 }
 
@@ -265050,7 +265049,10 @@ SQLITE_PRIVATE int sqlite3BinlogRowInsertGet(sqlite3 *db, Table *pTab, const Bin
     return rc;
   }
   res->op = SQLITE_INSERT;
-  res->tableName = pTab->zName;
+  res->tableName = sqlite3DbStrDup(db, pTab->zName);
+  if (res->tableName == NULL) {
+    return SQLITE_NOMEM;
+  }
   return SQLITE_OK;
 }
 
@@ -265070,7 +265072,10 @@ SQLITE_PRIVATE int sqlite3BinlogRowUpdateGet(sqlite3 *db, Table *pTab, const Bin
     }
     res->rowid = pRow->rowid;
     res->op = SQLITE_UPDATE;
-    res->tableName = pTab->zName;
+    res->tableName = sqlite3DbStrDup(db, pTab->zName);
+    if (res->tableName == NULL) {
+        return SQLITE_NOMEM;
+    }
     return SQLITE_OK;
 }
 
@@ -265084,7 +265089,10 @@ SQLITE_PRIVATE int sqlite3BinlogRowDeleteGet(sqlite3 *db, Table *pTab, const Bin
     }
     res->rowid = pRow->rowid;
     res->op = SQLITE_DELETE;
-    res->tableName = pTab->zName;
+    res->tableName = sqlite3DbStrDup(db, pTab->zName);
+    if (res->tableName == NULL) {
+        return SQLITE_NOMEM;
+    }
     return SQLITE_OK;
 }
 
@@ -265098,7 +265106,10 @@ SQLITE_PRIVATE int sqlite3BinlogRowDeleteNoRowidGet(sqlite3 *db, Table *pTab, co
     }
     res->rowid = pRow->rowid;
     res->op = SQLITE_DELETE;
-    res->tableName = pTab->zName;
+    res->tableName = sqlite3DbStrDup(db, pTab->zName);
+    if (res->tableName == NULL) {
+        return SQLITE_NOMEM;
+    }
     return SQLITE_OK;
 }
 
@@ -266778,6 +266789,11 @@ SQLITE_PRIVATE void BinlogSearchResultFree(sqlite3 *srcDb, BinlogSearchResult *r
 {
     if (row == NULL) return;
 
+    if (row->tableName != NULL) {
+        sqlite3DbFree(srcDb, (void *)row->tableName);
+        row->tableName = NULL;
+    }
+
     if (row->nameAndValues != NULL) {
         // release array
         for (sqlite3_uint64 i = 0; i < 2 * row->nCol; i++) {
@@ -266844,7 +266860,7 @@ SQLITE_PRIVATE int sqlite3BinlogSearchDataGet(sqlite3 *srcDb, sqlite3 *destDb, B
     }
     sqlite3BinlogStmtFinalize(srcDb, &bStmt);
     if (res != SQLITE_DONE && res != SQLITE_OK) {
-      sqlite3BinlogErrorCallback(srcDb, res, "exec replay sql failed");
+      sqlite3BinlogErrorCallback(srcDb, res, "search data get failed");
       break;
     }
     if (res == SQLITE_DONE && (*rs)->row_count >= 100) {

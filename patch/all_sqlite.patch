@@ -1,6 +1,6 @@
-From 1c3bd728e00106dc6e8eb6e875927c27325e3bef Mon Sep 17 00:00:00 2001
+From 2e29657d20dc38bc8064aca54487d549e5526d34 Mon Sep 17 00:00:00 2001
 From: tmp <tmp@tmp.com>
-Date: Tue, 1 Dec 2026 09:44:03 +0800
+Date: Mon, 7 Dec 2026 15:34:09 +0800
 Subject: [PATCH] new
 
 ---
@@ -9,9 +9,9 @@ Subject: [PATCH] new
  include/sqlite3.h    |    17 +-
  src/compressvfs.c    |  1246 ++++
  src/shell.c          |    36 +
- src/sqlite3.c        | 16434 ++++++++++++++++++++++++++++++++++++++---
+ src/sqlite3.c        | 16450 ++++++++++++++++++++++++++++++++++++++---
  src/sqlite3icu.c     |   888 +++
- 7 files changed, 18825 insertions(+), 1172 deletions(-)
+ 7 files changed, 18841 insertions(+), 1172 deletions(-)
  create mode 100755 ext/misc/cksumvfs.c
  create mode 100755 include/querycache.h
  create mode 100755 src/compressvfs.c
@@ -2763,7 +2763,7 @@ index 87c3b3d..2b19b93 100755
    ** the name of the database file, the name of the initialization file,
    ** the size of the alternative malloc heap, options affecting commands
 diff --git a/src/sqlite3.c b/src/sqlite3.c
-index 533e64c..efbb648 100755
+index 533e64c..e260e33 100755
 --- a/src/sqlite3.c
 +++ b/src/sqlite3.c
 @@ -786,6 +786,7 @@ SQLITE_API int sqlite3_exec(
@@ -14046,8 +14046,7 @@ index 533e64c..efbb648 100755
  }
 -SQLITE_PRIVATE int sqlite3CorruptError(int lineno){
 +SQLITE_PRIVATE int sqlite3CorruptError(int lineno, sqlite3CorruptContext *context){
-   testcase( sqlite3GlobalConfig.xLog!=0 );
--  return sqlite3ReportError(SQLITE_CORRUPT, lineno, "database corruption");
++  testcase( sqlite3GlobalConfig.xLog!=0 );
 +  if (context!=NULL && sqlite3GlobalConfig.xCorruption != 0) {
 +    char zMsg[SQLITE_PRINT_BUF_SIZE] = {0};   /* Complete corruption log message */
 +    sqlite3_snprintf(sizeof(zMsg), zMsg, "pgno:%u,type:%d,range:{%d,%d},line:%d",
@@ -14063,7 +14062,8 @@ index 533e64c..efbb648 100755
 +  return sqlite3ReportError(SQLITE_CORRUPT, lineno, zCorruptMsg);
 +}
 +SQLITE_PRIVATE int sqlite3BinlogError(int lineno){
-+  testcase( sqlite3GlobalConfig.xLog!=0 );
+   testcase( sqlite3GlobalConfig.xLog!=0 );
+-  return sqlite3ReportError(SQLITE_CORRUPT, lineno, "database corruption");
 +  return sqlite3ReportError(SQLITE_INTERNAL, lineno, "binlogErr");
  }
  SQLITE_PRIVATE int sqlite3MisuseError(int lineno){
@@ -15388,7 +15388,7 @@ index 533e64c..efbb648 100755
        }
  
        fts5IntegrityCheckPgidx(p, pLeaf);
-@@ -252932,3 +260081,6946 @@ SQLITE_API int sqlite3_stmt_init(
+@@ -252932,3 +260081,6962 @@ SQLITE_API int sqlite3_stmt_init(
  /* Return the source-id for this library */
  SQLITE_API const char *sqlite3_sourceid(void){ return SQLITE_SOURCE_ID; }
  /************************** End of sqlite3.c ******************************/
@@ -20294,7 +20294,6 @@ index 533e64c..efbb648 100755
 +  }
 +  sqlite3_free(pSharedBuffer);
 +  res->nCol = pTab->nCol;
-+  res->tableName = pTab->zName;
 +  return SQLITE_OK;
 +}
 +
@@ -20361,7 +20360,10 @@ index 533e64c..efbb648 100755
 +    return rc;
 +  }
 +  res->op = SQLITE_INSERT;
-+  res->tableName = pTab->zName;
++  res->tableName = sqlite3DbStrDup(db, pTab->zName);
++  if (res->tableName == NULL) {
++    return SQLITE_NOMEM;
++  }
 +  return SQLITE_OK;
 +}
 +
@@ -20381,7 +20383,10 @@ index 533e64c..efbb648 100755
 +    }
 +    res->rowid = pRow->rowid;
 +    res->op = SQLITE_UPDATE;
-+    res->tableName = pTab->zName;
++    res->tableName = sqlite3DbStrDup(db, pTab->zName);
++    if (res->tableName == NULL) {
++        return SQLITE_NOMEM;
++    }
 +    return SQLITE_OK;
 +}
 +
@@ -20395,7 +20400,10 @@ index 533e64c..efbb648 100755
 +    }
 +    res->rowid = pRow->rowid;
 +    res->op = SQLITE_DELETE;
-+    res->tableName = pTab->zName;
++    res->tableName = sqlite3DbStrDup(db, pTab->zName);
++    if (res->tableName == NULL) {
++        return SQLITE_NOMEM;
++    }
 +    return SQLITE_OK;
 +}
 +
@@ -20409,7 +20417,10 @@ index 533e64c..efbb648 100755
 +    }
 +    res->rowid = pRow->rowid;
 +    res->op = SQLITE_DELETE;
-+    res->tableName = pTab->zName;
++    res->tableName = sqlite3DbStrDup(db, pTab->zName);
++    if (res->tableName == NULL) {
++        return SQLITE_NOMEM;
++    }
 +    return SQLITE_OK;
 +}
 +
@@ -22089,6 +22100,11 @@ index 533e64c..efbb648 100755
 +{
 +    if (row == NULL) return;
 +
++    if (row->tableName != NULL) {
++        sqlite3DbFree(srcDb, (void *)row->tableName);
++        row->tableName = NULL;
++    }
++
 +    if (row->nameAndValues != NULL) {
 +        // release array
 +        for (sqlite3_uint64 i = 0; i < 2 * row->nCol; i++) {
@@ -22155,7 +22171,7 @@ index 533e64c..efbb648 100755
 +    }
 +    sqlite3BinlogStmtFinalize(srcDb, &bStmt);
 +    if (res != SQLITE_DONE && res != SQLITE_OK) {
-+      sqlite3BinlogErrorCallback(srcDb, res, "exec replay sql failed");
++      sqlite3BinlogErrorCallback(srcDb, res, "search data get failed");
 +      break;
 +    }
 +    if (res == SQLITE_DONE && (*rs)->row_count >= 100) {
