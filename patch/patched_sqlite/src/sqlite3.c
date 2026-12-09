@@ -17815,6 +17815,19 @@ typedef struct BinlogReadResult {
   BinlogSearchHwmT waterMark;
 } BinlogReadResultT;
 
+/* Error scene for binlog DFX reporting. Must keep in sync with arkdata. */
+#define BINLOG_ERR_SCENE_REPLAY 1
+#define BINLOG_ERR_SCENE_WRITE  2
+#define BINLOG_ERR_SCENE_SEARCH 3
+
+/* Error category for binlog DFX reporting. Must keep in sync with arkdata. */
+#define BINLOG_ERR_CAT_EXEC     5
+#define BINLOG_ERR_CAT_LOCK     6
+#define BINLOG_ERR_CAT_INTERNAL 7
+
+#define BINLOG_REPORT_ERR(scene, cat) (((scene) << 16) | (cat))
+#define BINLOG_ERR_MSG_MAX_LEN 384
+
 typedef struct BinlogInstanceT BinlogInstanceT;
 typedef void (*BinlogFreeReadResult)(BinlogInstanceT *instance, BinlogReadResultT *readRes);
 typedef BinlogErrno (*BinlogOpen)(const BinlogConfigT *, BinlogInstanceT **);
@@ -17951,6 +17964,9 @@ SQLITE_PRIVATE int BinlogSearchResultExpand(sqlite3 *srcDb, BinlogSearchResultSe
 SQLITE_PRIVATE int sqlite3BinlogResetHwm(sqlite3 *db, BinlogReadModeE readMode);
 SQLITE_PRIVATE int sqlite3BinlogSetHwm(sqlite3 *db, BinlogSearchHwmT *waterMark, BinlogHwmSetModeE setMode);
 SQLITE_PRIVATE void sqlite3BinlogErrorCallback(sqlite3 *db, int errNo, char *errMsg);
+SQLITE_PRIVATE void sqlite3BinlogReportError(sqlite3 *db, int scene, int category, int rawErrno,
+  const BinlogReadResultT *cursor, int cursorIdx,
+  int eventType, u32 dataLength, const char *detail);
 SQLITE_PRIVATE BinlogEventTypeE sqlite3TransferLogEventType(StmtType stmtType);
 SQLITE_PRIVATE int sqlite3IsSkipWriteBinlog(Vdbe *p);
 SQLITE_PRIVATE int sqlite3IsRowBasedBinlog(Vdbe *p);
@@ -266241,10 +266257,12 @@ SQLITE_PRIVATE void sqlite3BinlogWrite(Vdbe *p)
     sqlite3FreeBinlogRowData(p);
     return;
   }
+  logData.dataLength = (u32)strlen(zSql);
 
   if (sqlite3UpdateBinlogXidIfNeeded(db) != SQLITE_OK) {
     sqlite3FreeBinlogRowData(p);
-    sqlite3BinlogErrorCallback(db, SQLITE_ERROR, "generate tid failed");
+    sqlite3BinlogReportError(db, BINLOG_ERR_SCENE_WRITE, BINLOG_ERR_CAT_INTERNAL, SQLITE_ERROR,
+        NULL, 0, (int)logData.type, logData.dataLength, "generate tid failed");
     sqlite3_free(zSql);
     sqlite3BinlogClose(db);
     return;
@@ -266253,13 +266271,13 @@ SQLITE_PRIVATE void sqlite3BinlogWrite(Vdbe *p)
   errNo = memcpy_s(&logData.xid, SQLITE_UUID_BLOB_LENGTH, db->xBinlogHandle.xTid, SQLITE_UUID_BLOB_LENGTH);
   if (errNo != EOK) {
     sqlite3FreeBinlogRowData(p);
-    sqlite3BinlogErrorCallback(db, SQLITE_ERROR, "copy tid failed");
+    sqlite3BinlogReportError(db, BINLOG_ERR_SCENE_WRITE, BINLOG_ERR_CAT_INTERNAL, SQLITE_ERROR,
+        NULL, 0, (int)logData.type, logData.dataLength, "copy tid failed");
     sqlite3_free(zSql);
     sqlite3BinlogClose(db);
     return;
   }
   logData.data = zSql;
-  logData.dataLength = strlen(zSql);
   logData.isFinishTrx = db->autoCommit;
   int rc = sqlite3TransferBinlogErrno(db->xBinlogHandle.binlogApi.binlogWriteApi(db->xBinlogHandle.binlogConn,
     &logData));
@@ -266682,6 +266700,17 @@ SQLITE_PRIVATE int sqlite3BinlogExecuteReplaySql(sqlite3 *srcDb, sqlite3 *destDb
   }
   return rc;
 }
+
+/*
+** Return true if rc is a busy/locked error, including extended result codes.
+** Replay retries on such errors, so they must not be reported as exec/internal
+** failures (which would mark the replica invalid).
+*/
+static int sqlite3BinlogIsLockErrno(int rc)
+{
+  int primaryRc = rc & 0xFF;
+  return primaryRc == SQLITE_BUSY || primaryRc == SQLITE_LOCKED;
+}
  
 SQLITE_PRIVATE int sqlite3BinlogReplay(sqlite3 *srcDb, sqlite3 *destDb)
 {
@@ -266724,6 +266753,7 @@ SQLITE_PRIVATE int sqlite3BinlogReplay(sqlite3 *srcDb, sqlite3 *destDb)
     }
     char *bSql = NULL;
     Table *pTab = NULL;
+    int isExecFail = 0;
     while ((res = sqlite3BinlogStmtStep(destDb, &bStmt, &bSql, &pTab)) == SQLITE_ROW) {
       if (bSql == NULL) {
         continue;
@@ -266733,13 +266763,20 @@ SQLITE_PRIVATE int sqlite3BinlogReplay(sqlite3 *srcDb, sqlite3 *destDb)
       bSql = NULL;
       if (errCode != SQLITE_OK) {
         res = errCode;
+        isExecFail = 1;
         break;
       }
     }
-    sqlite3BinlogStmtFinalize(srcDb, &bStmt);
     if (res != SQLITE_DONE && res != SQLITE_OK) {
-      sqlite3BinlogErrorCallback(srcDb, res, "exec replay sql failed");
+      int category = isExecFail ? BINLOG_ERR_CAT_EXEC : BINLOG_ERR_CAT_INTERNAL;
+      if (sqlite3BinlogIsLockErrno(res)) {
+        category = BINLOG_ERR_CAT_LOCK;
+      }
+      sqlite3BinlogReportError(srcDb, BINLOG_ERR_SCENE_REPLAY, category,
+          res, bStmt.cursor, (int)bStmt.curIdx, -1, 0,
+          isExecFail ? "exec replay sql failed" : "replay decode/step failed");
     }
+    sqlite3BinlogStmtFinalize(srcDb, &bStmt);
     if (res != SQLITE_DONE) {
       break;
     }
@@ -266870,11 +266907,14 @@ SQLITE_PRIVATE int sqlite3BinlogSearchDataGet(sqlite3 *srcDb, sqlite3 *destDb, B
     while ((res = sqlite3BinlogGetSearchData(srcDb, &bStmt, rs, &pTab)) == SQLITE_ROW) {
       bStmt.curIdx++;
     }
-    sqlite3BinlogStmtFinalize(srcDb, &bStmt);
     if (res != SQLITE_DONE && res != SQLITE_OK) {
-      sqlite3BinlogErrorCallback(srcDb, res, "search data get failed");
+      int category = sqlite3BinlogIsLockErrno(res) ? BINLOG_ERR_CAT_LOCK : BINLOG_ERR_CAT_EXEC;
+      sqlite3BinlogReportError(srcDb, BINLOG_ERR_SCENE_SEARCH, category,
+          res, bStmt.cursor, (int)bStmt.curIdx, -1, 0, "search exec failed");
+      sqlite3BinlogStmtFinalize(srcDb, &bStmt);
       break;
     }
+    sqlite3BinlogStmtFinalize(srcDb, &bStmt);
     if (res == SQLITE_DONE && (*rs)->row_count >= 100) {
       res = SQLITE_OK;
       break;
@@ -266902,6 +266942,22 @@ SQLITE_PRIVATE int sqlite3BinlogClean(sqlite3 *db, BinlogFileCleanModeE mode)
   }
  
   return sqlite3TransferBinlogErrno(db->xBinlogHandle.binlogApi.binlogFileCleanApi(db->xBinlogHandle.binlogConn, mode));
+}
+
+SQLITE_PRIVATE void sqlite3BinlogReportError(sqlite3 *db, int scene, int category, int rawErrno,
+    const BinlogReadResultT *cursor, int cursorIdx,
+    int eventType, u32 dataLength, const char *detail)
+{
+  int reportErr = BINLOG_REPORT_ERR(scene, category);
+  int readFileIndex = cursor ? (int)cursor->waterMark.readFileIndex : -1;
+  u64 readPos = cursor ? cursor->waterMark.readPos : 0;
+  char msg[BINLOG_ERR_MSG_MAX_LEN];
+  sqlite3_snprintf(sizeof(msg), msg,
+      "scene=%d cat=%d err=%d rfIdx=%d rPos=%llu curIdx=%d "
+      "ev=%d len=%u res=%s",
+      scene, category, rawErrno, readFileIndex, (unsigned long long)readPos, cursorIdx,
+      eventType, dataLength, detail ? detail : "");
+  sqlite3BinlogErrorCallback(db, reportErr, msg);
 }
  
 SQLITE_PRIVATE void sqlite3BinlogErrorCallback(sqlite3 *db, int errNo, char *errMsg)
