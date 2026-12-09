@@ -1,6 +1,6 @@
-From 2e29657d20dc38bc8064aca54487d549e5526d34 Mon Sep 17 00:00:00 2001
+From da4ad894d18b6c38d81490443dd39016ee226f00 Mon Sep 17 00:00:00 2001
 From: tmp <tmp@tmp.com>
-Date: Mon, 7 Dec 2026 15:34:09 +0800
+Date: Tue, 8 Dec 2026 20:20:25 +0800
 Subject: [PATCH] new
 
 ---
@@ -9,9 +9,9 @@ Subject: [PATCH] new
  include/sqlite3.h    |    17 +-
  src/compressvfs.c    |  1246 ++++
  src/shell.c          |    36 +
- src/sqlite3.c        | 16450 ++++++++++++++++++++++++++++++++++++++---
+ src/sqlite3.c        | 16462 ++++++++++++++++++++++++++++++++++++++---
  src/sqlite3icu.c     |   888 +++
- 7 files changed, 18841 insertions(+), 1172 deletions(-)
+ 7 files changed, 18853 insertions(+), 1172 deletions(-)
  create mode 100755 ext/misc/cksumvfs.c
  create mode 100755 include/querycache.h
  create mode 100755 src/compressvfs.c
@@ -2763,7 +2763,7 @@ index 87c3b3d..2b19b93 100755
    ** the name of the database file, the name of the initialization file,
    ** the size of the alternative malloc heap, options affecting commands
 diff --git a/src/sqlite3.c b/src/sqlite3.c
-index 533e64c..e260e33 100755
+index 533e64c..ec5b7c1 100755
 --- a/src/sqlite3.c
 +++ b/src/sqlite3.c
 @@ -786,6 +786,7 @@ SQLITE_API int sqlite3_exec(
@@ -12716,7 +12716,26 @@ index 533e64c..e260e33 100755
    };
  #ifndef SQLITE_OMIT_ALTERTABLE
    sqlite3AlterFunctions();
-@@ -135493,6 +142579,10 @@ struct sqlite3_api_routines {
+@@ -134793,6 +141879,18 @@ static int xferOptimization(
+   if( (db->flags & SQLITE_CountRows)!=0 ){
+     return 0;  /* xfer opt does not play well with PRAGMA count_changes */
+   }
++#ifndef SQLITE_OMIT_AUTHORIZATION
++  if( db->xAuth ){
++    int iDb = sqlite3SchemaToIndex(db, pSrc->pSchema);
++    if( sqlite3AuthCheck(pParse, SQLITE_SELECT, 0, 0, 0) ) return 0;
++    for(i=0; i<pSrc->nCol; i++){
++      Column *pSrcCol = &pSrc->aCol[i];
++      if( sqlite3AuthReadCol(pParse, pSrc->zName, pSrcCol->zCnName, iDb) ){
++        return 0;
++      }
++    }
++  }
++#endif
+ 
+   /* If we get this far, it means that the xfer optimization is at
+   ** least a possibility, though it might only work if the destination
+@@ -135493,6 +142591,10 @@ struct sqlite3_api_routines {
    /* Version 3.44.0 and later */
    void *(*get_clientdata)(sqlite3*,const char*);
    int (*set_clientdata)(sqlite3*, const char*, void*, void(*)(void*));
@@ -12727,7 +12746,7 @@ index 533e64c..e260e33 100755
  };
  
  /*
-@@ -135826,6 +142916,38 @@ typedef int (*sqlite3_loadext_entry)(
+@@ -135826,6 +142928,38 @@ typedef int (*sqlite3_loadext_entry)(
  /* Version 3.44.0 and later */
  #define sqlite3_get_clientdata         sqlite3_api->get_clientdata
  #define sqlite3_set_clientdata         sqlite3_api->set_clientdata
@@ -12766,7 +12785,7 @@ index 533e64c..e260e33 100755
  #endif /* !defined(SQLITE_CORE) && !defined(SQLITE_OMIT_LOAD_EXTENSION) */
  
  #if !defined(SQLITE_CORE) && !defined(SQLITE_OMIT_LOAD_EXTENSION)
-@@ -135849,7 +142971,7 @@ typedef int (*sqlite3_loadext_entry)(
+@@ -135849,7 +142983,7 @@ typedef int (*sqlite3_loadext_entry)(
  /************** Continuing where we left off in loadext.c ********************/
  /* #include "sqliteInt.h" */
  
@@ -12775,7 +12794,7 @@ index 533e64c..e260e33 100755
  /*
  ** Some API routines are omitted when various features are
  ** excluded from a build of SQLite.  Substitute a NULL pointer
-@@ -135863,7 +142985,9 @@ typedef int (*sqlite3_loadext_entry)(
+@@ -135863,7 +142997,9 @@ typedef int (*sqlite3_loadext_entry)(
  # define sqlite3_column_origin_name     0
  # define sqlite3_column_origin_name16   0
  #endif
@@ -12785,7 +12804,7 @@ index 533e64c..e260e33 100755
  #ifdef SQLITE_OMIT_AUTHORIZATION
  # define sqlite3_set_authorizer         0
  #endif
-@@ -135944,6 +143068,7 @@ typedef int (*sqlite3_loadext_entry)(
+@@ -135944,6 +143080,7 @@ typedef int (*sqlite3_loadext_entry)(
  #if defined(SQLITE_OMIT_TRACE)
  # define sqlite3_trace_v2      0
  #endif
@@ -12793,7 +12812,7 @@ index 533e64c..e260e33 100755
  
  /*
  ** The following structure contains pointers to all SQLite API routines.
-@@ -135960,6 +143085,7 @@ typedef int (*sqlite3_loadext_entry)(
+@@ -135960,6 +143097,7 @@ typedef int (*sqlite3_loadext_entry)(
  ** also check to make sure that the pointer to the function is
  ** not NULL before calling it.
  */
@@ -12801,7 +12820,7 @@ index 533e64c..e260e33 100755
  static const sqlite3_api_routines sqlite3Apis = {
    sqlite3_aggregate_context,
  #ifndef SQLITE_OMIT_DEPRECATED
-@@ -136229,7 +143355,11 @@ static const sqlite3_api_routines sqlite3Apis = {
+@@ -136229,7 +143367,11 @@ static const sqlite3_api_routines sqlite3Apis = {
    sqlite3_bind_blob64,
    sqlite3_bind_text64,
    sqlite3_cancel_auto_extension,
@@ -12813,7 +12832,7 @@ index 533e64c..e260e33 100755
    sqlite3_malloc64,
    sqlite3_msize,
    sqlite3_realloc64,
-@@ -136347,7 +143477,10 @@ static const sqlite3_api_routines sqlite3Apis = {
+@@ -136347,7 +143489,10 @@ static const sqlite3_api_routines sqlite3Apis = {
    sqlite3_stmt_explain,
    /* Version 3.44.0 and later */
    sqlite3_get_clientdata,
@@ -12825,7 +12844,7 @@ index 533e64c..e260e33 100755
  };
  
  /* True if x is the directory separator character
-@@ -136358,6 +143491,9 @@ static const sqlite3_api_routines sqlite3Apis = {
+@@ -136358,6 +143503,9 @@ static const sqlite3_api_routines sqlite3Apis = {
  # define DirSep(X)  ((X)=='/')
  #endif
  
@@ -12835,7 +12854,7 @@ index 533e64c..e260e33 100755
  /*
  ** Attempt to load an SQLite extension library contained in the file
  ** zFile.  The entry point is zProc.  zProc may be 0 in which case a
-@@ -136837,6 +143973,9 @@ SQLITE_PRIVATE void sqlite3AutoLoadExtensions(sqlite3 *db){
+@@ -136837,6 +143985,9 @@ SQLITE_PRIVATE void sqlite3AutoLoadExtensions(sqlite3 *db){
  #define PragTyp_WAL_CHECKPOINT                43
  #define PragTyp_LOCK_STATUS                   44
  #define PragTyp_STATS                         45
@@ -12845,7 +12864,7 @@ index 533e64c..e260e33 100755
  
  /* Property flags associated with various pragma. */
  #define PragFlg_NeedSchema 0x01 /* Force schema load before running */
-@@ -137127,6 +144266,18 @@ static const PragmaName aPragmaName[] = {
+@@ -137127,6 +144278,18 @@ static const PragmaName aPragmaName[] = {
    /* ePragFlg:  */ PragFlg_Result0,
    /* ColNames:  */ 0, 0,
    /* iArg:      */ 0 },
@@ -12864,7 +12883,7 @@ index 533e64c..e260e33 100755
  #if !defined(SQLITE_OMIT_FLAG_PRAGMAS)
  #if !defined(SQLITE_OMIT_CHECK)
   {/* zName:     */ "ignore_check_constraints",
-@@ -137179,6 +144330,13 @@ static const PragmaName aPragmaName[] = {
+@@ -137179,6 +144342,13 @@ static const PragmaName aPragmaName[] = {
    /* ColNames:  */ 0, 0,
    /* iArg:      */ 0 },
  #endif
@@ -12878,7 +12897,7 @@ index 533e64c..e260e33 100755
  #if !defined(SQLITE_OMIT_FLAG_PRAGMAS)
   {/* zName:     */ "legacy_alter_table",
    /* ePragTyp:  */ PragTyp_FLAG,
-@@ -137286,6 +144444,15 @@ static const PragmaName aPragmaName[] = {
+@@ -137286,6 +144456,15 @@ static const PragmaName aPragmaName[] = {
    /* ePragFlg:  */ PragFlg_Result0|PragFlg_NoColumns1,
    /* ColNames:  */ 0, 0,
    /* iArg:      */ SQLITE_RecTriggers },
@@ -12894,7 +12913,7 @@ index 533e64c..e260e33 100755
   {/* zName:     */ "reverse_unordered_selects",
    /* ePragTyp:  */ PragTyp_FLAG,
    /* ePragFlg:  */ PragFlg_Result0|PragFlg_NoColumns1,
-@@ -137374,6 +144541,18 @@ static const PragmaName aPragmaName[] = {
+@@ -137374,6 +144553,18 @@ static const PragmaName aPragmaName[] = {
    /* ePragFlg:  */ PragFlg_NoColumns1,
    /* ColNames:  */ 0, 0,
    /* iArg:      */ 0 },
@@ -12913,7 +12932,7 @@ index 533e64c..e260e33 100755
  #endif
   {/* zName:     */ "threads",
    /* ePragTyp:  */ PragTyp_THREADS,
-@@ -137781,6 +144960,197 @@ static int integrityCheckResultRow(Vdbe *v){
+@@ -137781,6 +144972,197 @@ static int integrityCheckResultRow(Vdbe *v){
    return addr;
  }
  
@@ -13111,7 +13130,7 @@ index 533e64c..e260e33 100755
  /*
  ** Process a pragma statement.
  **
-@@ -137815,9 +145185,16 @@ SQLITE_PRIVATE void sqlite3Pragma(
+@@ -137815,9 +145197,16 @@ SQLITE_PRIVATE void sqlite3Pragma(
    Vdbe *v = sqlite3GetVdbe(pParse);  /* Prepared statement */
    const PragmaName *pPragma;   /* The pragma */
  
@@ -13128,7 +13147,7 @@ index 533e64c..e260e33 100755
  
    /* Interpret the [schema.] part of the pragma statement. iDb is the
    ** index of the database this pragma is being applied to in db.aDb[]. */
-@@ -137884,6 +145261,34 @@ SQLITE_PRIVATE void sqlite3Pragma(
+@@ -137884,6 +145273,34 @@ SQLITE_PRIVATE void sqlite3Pragma(
      goto pragma_out;
    }
  
@@ -13163,7 +13182,7 @@ index 533e64c..e260e33 100755
    /* Locate the pragma in the lookup table */
    pPragma = pragmaLocate(zLeft);
    if( pPragma==0 ){
-@@ -140024,6 +147429,48 @@ SQLITE_PRIVATE void sqlite3Pragma(
+@@ -140024,6 +147441,48 @@ SQLITE_PRIVATE void sqlite3Pragma(
    }
  #endif
  
@@ -13212,7 +13231,7 @@ index 533e64c..e260e33 100755
  #if defined(SQLITE_ENABLE_CEROD)
    case PragTyp_ACTIVATE_EXTENSIONS: if( zRight ){
      if( sqlite3StrNICmp(zRight, "cerod-", 6)==0 ){
-@@ -141215,6 +148662,16 @@ static int sqlite3LockAndPrepare(
+@@ -141215,6 +148674,16 @@ static int sqlite3LockAndPrepare(
    int rc;
    int cnt = 0;
  
@@ -13229,7 +13248,7 @@ index 533e64c..e260e33 100755
  #ifdef SQLITE_ENABLE_API_ARMOR
    if( ppStmt==0 ) return SQLITE_MISUSE_BKPT;
  #endif
-@@ -142580,9 +150037,25 @@ static void selectInnerLoop(
+@@ -142580,9 +150049,25 @@ static void selectInnerLoop(
    assert( p->pEList!=0 );
    hasDistinct = pDistinct ? pDistinct->eTnctType : WHERE_DISTINCT_NOOP;
    if( pSort && pSort->pOrderBy==0 ) pSort = 0;
@@ -13255,7 +13274,7 @@ index 533e64c..e260e33 100755
    }
  
    /* Pull the requested columns.
-@@ -142711,6 +150184,16 @@ static void selectInnerLoop(
+@@ -142711,6 +150196,16 @@ static void selectInnerLoop(
      fixDistinctOpenEph(pParse, eType, iTab, pDistinct->addrTnct);
      if( pSort==0 ){
        codeOffset(v, p->iOffset, iContinue);
@@ -13272,7 +13291,7 @@ index 533e64c..e260e33 100755
      }
    }
  
-@@ -143174,11 +150657,23 @@ static void generateSortTail(
+@@ -143174,11 +150669,23 @@ static void generateSortTail(
      addr = 1 + sqlite3VdbeAddOp2(v, OP_SorterSort, iTab, addrBreak);
      VdbeCoverage(v);
      assert( p->iLimit==0 && p->iOffset==0 );
@@ -13296,7 +13315,7 @@ index 533e64c..e260e33 100755
      iSortTab = iTab;
      bSeq = 1;
      if( p->iOffset>0 ){
-@@ -143836,6 +151331,20 @@ SQLITE_PRIVATE void sqlite3SubqueryColumnTypes(
+@@ -143836,6 +151343,20 @@ SQLITE_PRIVATE void sqlite3SubqueryColumnTypes(
    pTab->szTabRow = 1; /* Any non-zero value works */
  }
  
@@ -13317,7 +13336,7 @@ index 533e64c..e260e33 100755
  /*
  ** Given a SELECT statement, generate a Table structure that describes
  ** the result set of that SELECT.
-@@ -143845,6 +151354,8 @@ SQLITE_PRIVATE Table *sqlite3ResultSetOfSelect(Parse *pParse, Select *pSelect, c
+@@ -143845,6 +151366,8 @@ SQLITE_PRIVATE Table *sqlite3ResultSetOfSelect(Parse *pParse, Select *pSelect, c
    sqlite3 *db = pParse->db;
    u64 savedFlags;
  
@@ -13326,7 +13345,7 @@ index 533e64c..e260e33 100755
    savedFlags = db->flags;
    db->flags &= ~(u64)SQLITE_FullColNames;
    db->flags |= SQLITE_ShortColNames;
-@@ -143866,6 +151377,8 @@ SQLITE_PRIVATE Table *sqlite3ResultSetOfSelect(Parse *pParse, Select *pSelect, c
+@@ -143866,6 +151389,8 @@ SQLITE_PRIVATE Table *sqlite3ResultSetOfSelect(Parse *pParse, Select *pSelect, c
      sqlite3DeleteTable(db, pTab);
      return 0;
    }
@@ -13335,7 +13354,7 @@ index 533e64c..e260e33 100755
    return pTab;
  }
  
-@@ -147106,14 +154619,13 @@ SQLITE_PRIVATE With *sqlite3WithPush(Parse *pParse, With *pWith, u8 bFree){
+@@ -147106,14 +154631,13 @@ SQLITE_PRIVATE With *sqlite3WithPush(Parse *pParse, With *pWith, u8 bFree){
  }
  
  /*
@@ -13355,7 +13374,7 @@ index 533e64c..e260e33 100755
  **
  ** Return 0 if no match is found.
  ** Return 1 if a match is found.
-@@ -147236,6 +154748,8 @@ static int resolveFromTermToCte(
+@@ -147236,6 +154760,8 @@ static int resolveFromTermToCte(
        pRecTerm = pRecTerm->pPrior;
      }
  
@@ -13364,7 +13383,7 @@ index 533e64c..e260e33 100755
      pCte->zCteErr = "circular reference: %s";
      pSavedWith = pParse->pWith;
      pParse->pWith = pWith;
-@@ -147260,6 +154774,8 @@ static int resolveFromTermToCte(
+@@ -147260,6 +154786,8 @@ static int resolveFromTermToCte(
        }
      }
      pParse->pWith = pWith;
@@ -13373,7 +13392,7 @@ index 533e64c..e260e33 100755
  
      for(pLeft=pSel; pLeft->pPrior; pLeft=pLeft->pPrior);
      pEList = pLeft->pEList;
-@@ -148588,6 +156104,10 @@ static int countOfViewOptimization(Parse *pParse, Select *p){
+@@ -148588,6 +156116,10 @@ static int countOfViewOptimization(Parse *pParse, Select *p){
      }else{
        pExpr = sqlite3PExpr(pParse, TK_PLUS, pTerm, pExpr);
      }
@@ -13384,7 +13403,7 @@ index 533e64c..e260e33 100755
      pSub = pPrior;
    }
    p->pEList->a[0].pExpr = pExpr;
-@@ -150478,7 +157998,13 @@ SQLITE_PRIVATE void sqlite3BeginTrigger(
+@@ -150478,7 +158010,13 @@ SQLITE_PRIVATE void sqlite3BeginTrigger(
    if (tr_tm == TK_INSTEAD){
      tr_tm = TK_BEFORE;
    }
@@ -13399,7 +13418,7 @@ index 533e64c..e260e33 100755
    /* Build the Trigger object */
    pTrigger = (Trigger*)sqlite3DbMallocZero(db, sizeof(Trigger));
    if( pTrigger==0 ) goto trigger_cleanup;
-@@ -150873,6 +158399,13 @@ SQLITE_PRIVATE void sqlite3DropTrigger(Parse *pParse, SrcList *pName, int noErr)
+@@ -150873,6 +158411,13 @@ SQLITE_PRIVATE void sqlite3DropTrigger(Parse *pParse, SrcList *pName, int noErr)
      goto drop_trigger_cleanup;
    }
    sqlite3DropTriggerPtr(pParse, pTrigger);
@@ -13413,7 +13432,7 @@ index 533e64c..e260e33 100755
  
  drop_trigger_cleanup:
    sqlite3SrcListDelete(db, pName);
-@@ -151619,6 +159152,15 @@ SQLITE_PRIVATE void sqlite3CodeRowTrigger(
+@@ -151619,6 +159164,15 @@ SQLITE_PRIVATE void sqlite3CodeRowTrigger(
    assert( tr_tm==TRIGGER_BEFORE || tr_tm==TRIGGER_AFTER );
    assert( (op==TK_UPDATE)==(pChanges!=0) );
  
@@ -13429,7 +13448,7 @@ index 533e64c..e260e33 100755
    for(p=pTrigger; p; p=p->pNext){
  
      /* Sanity checking:  The schema for the trigger and for the table are
-@@ -152317,7 +159859,16 @@ SQLITE_PRIVATE void sqlite3Update(
+@@ -152317,7 +159871,16 @@ SQLITE_PRIVATE void sqlite3Update(
  
    if( pParse->nested==0 ) sqlite3VdbeCountChanges(v);
    sqlite3BeginWriteOperation(pParse, pTrigger || hasFK, iDb);
@@ -13447,7 +13466,7 @@ index 533e64c..e260e33 100755
    /* Allocate required registers. */
    if( !IsVirtual(pTab) ){
      /* For now, regRowSet and aRegIdx[nAllIdx] share the same register.
-@@ -153659,6 +161210,17 @@ SQLITE_PRIVATE SQLITE_NOINLINE int sqlite3RunVacuum(
+@@ -153659,6 +161222,17 @@ SQLITE_PRIVATE SQLITE_NOINLINE int sqlite3RunVacuum(
    }
    nRes = sqlite3BtreeGetRequestedReserve(pMain);
  
@@ -13465,7 +13484,7 @@ index 533e64c..e260e33 100755
    sqlite3BtreeSetCacheSize(pTemp, db->aDb[iDb].pSchema->cache_size);
    sqlite3BtreeSetSpillSize(pTemp, sqlite3BtreeSetSpillSize(pMain,0));
    sqlite3BtreeSetPagerFlags(pTemp, pgflags|PAGER_CACHESPILL);
-@@ -177717,6 +185279,7 @@ SQLITE_PRIVATE int sqlite3Fts3Init(sqlite3 *db);
+@@ -177717,6 +185291,7 @@ SQLITE_PRIVATE int sqlite3Fts3Init(sqlite3 *db);
  /************** End of fts3.h ************************************************/
  /************** Continuing where we left off in main.c ***********************/
  #endif
@@ -13473,7 +13492,7 @@ index 533e64c..e260e33 100755
  #ifdef SQLITE_ENABLE_RTREE
  /************** Include rtree.h in the middle of main.c **********************/
  /************** Begin file rtree.h *******************************************/
-@@ -177754,6 +185317,7 @@ SQLITE_PRIVATE int sqlite3RtreeInit(sqlite3 *db);
+@@ -177754,6 +185329,7 @@ SQLITE_PRIVATE int sqlite3RtreeInit(sqlite3 *db);
  /************** End of rtree.h ***********************************************/
  /************** Continuing where we left off in main.c ***********************/
  #endif
@@ -13481,7 +13500,7 @@ index 533e64c..e260e33 100755
  #if defined(SQLITE_ENABLE_ICU) || defined(SQLITE_ENABLE_ICU_COLLATIONS)
  /************** Include sqliteicu.h in the middle of main.c ******************/
  /************** Begin file sqliteicu.h ***************************************/
-@@ -177778,13 +185342,68 @@ SQLITE_PRIVATE int sqlite3RtreeInit(sqlite3 *db);
+@@ -177778,13 +185354,68 @@ SQLITE_PRIVATE int sqlite3RtreeInit(sqlite3 *db);
  extern "C" {
  #endif  /* __cplusplus */
  
@@ -13551,7 +13570,7 @@ index 533e64c..e260e33 100755
  /************** Continuing where we left off in main.c ***********************/
  #endif
  
-@@ -177824,7 +185443,7 @@ static int (*const sqlite3BuiltinExtensions[])(sqlite3*) = {
+@@ -177824,7 +185455,7 @@ static int (*const sqlite3BuiltinExtensions[])(sqlite3*) = {
    sqlite3Fts5Init,
  #endif
  #if defined(SQLITE_ENABLE_ICU) || defined(SQLITE_ENABLE_ICU_COLLATIONS)
@@ -13560,7 +13579,7 @@ index 533e64c..e260e33 100755
  #endif
  #ifdef SQLITE_ENABLE_RTREE
    sqlite3RtreeInit,
-@@ -178216,6 +185835,79 @@ SQLITE_API int sqlite3_shutdown(void){
+@@ -178216,6 +185847,79 @@ SQLITE_API int sqlite3_shutdown(void){
  SQLITE_API int sqlite3_config(int op, ...){
    va_list ap;
    int rc = SQLITE_OK;
@@ -13640,7 +13659,7 @@ index 533e64c..e260e33 100755
  
    /* sqlite3_config() normally returns SQLITE_MISUSE if it is invoked while
    ** the SQLite library is in use.  Except, a few selected opcodes
-@@ -178233,7 +185925,6 @@ SQLITE_API int sqlite3_config(int op, ...){
+@@ -178233,7 +185937,6 @@ SQLITE_API int sqlite3_config(int op, ...){
      testcase( op==SQLITE_CONFIG_PCACHE_HDRSZ );
    }
  
@@ -13648,7 +13667,7 @@ index 533e64c..e260e33 100755
    switch( op ){
  
      /* Mutex configuration options are only available in a threadsafe
-@@ -178538,6 +186229,12 @@ SQLITE_API int sqlite3_config(int op, ...){
+@@ -178538,6 +186241,12 @@ SQLITE_API int sqlite3_config(int op, ...){
  #endif
        break;
      }
@@ -13661,7 +13680,7 @@ index 533e64c..e260e33 100755
  
      default: {
        rc = SQLITE_ERROR;
-@@ -178582,9 +186279,10 @@ static int setupLookaside(sqlite3 *db, void *pBuf, int sz, int cnt){
+@@ -178582,9 +186291,10 @@ static int setupLookaside(sqlite3 *db, void *pBuf, int sz, int cnt){
    sz = ROUNDDOWN8(sz);  /* IMP: R-33038-09382 */
    if( sz<=(int)sizeof(LookasideSlot*) ) sz = 0;
    if( sz>65528 ) sz = 65528;
@@ -13674,7 +13693,7 @@ index 533e64c..e260e33 100755
      sz = 0;
      pStart = 0;
    }else if( pBuf==0 ){
-@@ -178753,6 +186451,36 @@ SQLITE_API int sqlite3_db_config(sqlite3 *db, int op, ...){
+@@ -178753,6 +186463,36 @@ SQLITE_API int sqlite3_db_config(sqlite3 *db, int op, ...){
        rc = setupLookaside(db, pBuf, sz, cnt);
        break;
      }
@@ -13711,7 +13730,7 @@ index 533e64c..e260e33 100755
      default: {
        static const struct {
          int op;      /* The opcode */
-@@ -179073,6 +186801,12 @@ static int sqlite3Close(sqlite3 *db, int forceZombie){
+@@ -179073,6 +186813,12 @@ static int sqlite3Close(sqlite3 *db, int forceZombie){
      sqlite3_free(p);
    }
  
@@ -13724,7 +13743,7 @@ index 533e64c..e260e33 100755
    /* Convert the connection into a zombie and then close it.
    */
    db->eOpenState = SQLITE_STATE_ZOMBIE;
-@@ -179180,6 +186914,9 @@ SQLITE_PRIVATE void sqlite3LeaveMutexAndCloseZombie(sqlite3 *db){
+@@ -179180,6 +186926,9 @@ SQLITE_PRIVATE void sqlite3LeaveMutexAndCloseZombie(sqlite3 *db){
    sqlite3CollapseDatabaseArray(db);
    assert( db->nDb<=2 );
    assert( db->aDb==db->aDbStatic );
@@ -13734,7 +13753,7 @@ index 533e64c..e260e33 100755
  
    /* Tell the code in notify.c that the connection no longer holds any
    ** locks and does not require any further unlock-notify callbacks.
-@@ -179466,6 +187203,10 @@ SQLITE_PRIVATE const char *sqlite3ErrStr(int rc){
+@@ -179466,6 +187215,10 @@ SQLITE_PRIVATE const char *sqlite3ErrStr(int rc){
        zErr = "no more rows available";
        break;
      }
@@ -13745,7 +13764,7 @@ index 533e64c..e260e33 100755
      default: {
        rc &= 0xff;
        if( ALWAYS(rc>=0) && rc<ArraySize(aMsg) && aMsg[rc]!=0 ){
-@@ -180733,6 +188474,188 @@ SQLITE_API int sqlite3_limit(sqlite3 *db, int limitId, int newLimit){
+@@ -180733,6 +188486,188 @@ SQLITE_API int sqlite3_limit(sqlite3 *db, int limitId, int newLimit){
    return oldLimit;                     /* IMP: R-53341-35419 */
  }
  
@@ -13934,7 +13953,7 @@ index 533e64c..e260e33 100755
  /*
  ** This function is used to parse both URIs and non-URI filenames passed by the
  ** user to API functions sqlite3_open() or sqlite3_open_v2(), and for database
-@@ -180977,6 +188900,17 @@ SQLITE_PRIVATE int sqlite3ParseUri(
+@@ -180977,6 +188912,17 @@ SQLITE_PRIVATE int sqlite3ParseUri(
      flags &= ~SQLITE_OPEN_URI;
    }
  
@@ -13952,7 +13971,7 @@ index 533e64c..e260e33 100755
    *ppVfs = sqlite3_vfs_find(zVfs);
    if( *ppVfs==0 ){
      *pzErrMsg = sqlite3_mprintf("no such vfs: %s", zVfs);
-@@ -181007,7 +188941,41 @@ static const char *uriParameter(const char *zFilename, const char *zParam){
+@@ -181007,7 +188953,41 @@ static const char *uriParameter(const char *zFilename, const char *zParam){
    return 0;
  }
  
@@ -13995,7 +14014,7 @@ index 533e64c..e260e33 100755
  
  /*
  ** This routine does the work of opening a database on behalf of
-@@ -181299,6 +189267,12 @@ static int openDatabase(
+@@ -181299,6 +189279,12 @@ static int openDatabase(
    sqlite3RegisterPerConnectionBuiltinFunctions(db);
    rc = sqlite3_errcode(db);
  
@@ -14008,7 +14027,7 @@ index 533e64c..e260e33 100755
  
    /* Load compiled-in extensions */
    for(i=0; rc==SQLITE_OK && i<ArraySize(sqlite3BuiltinExtensions); i++){
-@@ -181355,6 +189329,17 @@ opendb_out:
+@@ -181355,6 +189341,17 @@ opendb_out:
    }else if( rc!=SQLITE_OK ){
      db->eOpenState = SQLITE_STATE_SICK;
    }
@@ -14026,7 +14045,7 @@ index 533e64c..e260e33 100755
    *ppDb = db;
  #ifdef SQLITE_ENABLE_SQLLOG
    if( sqlite3GlobalConfig.xSqllog ){
-@@ -181363,6 +189348,13 @@ opendb_out:
+@@ -181363,6 +189360,13 @@ opendb_out:
      sqlite3GlobalConfig.xSqllog(pArg, db, zFilename, 0);
    }
  #endif
@@ -14040,13 +14059,14 @@ index 533e64c..e260e33 100755
    sqlite3_free_filename(zOpen);
    return rc;
  }
-@@ -181641,9 +189633,25 @@ SQLITE_PRIVATE int sqlite3ReportError(int iErr, int lineno, const char *zType){
+@@ -181641,9 +189645,25 @@ SQLITE_PRIVATE int sqlite3ReportError(int iErr, int lineno, const char *zType){
                zType, lineno, 20+sqlite3_sourceid());
    return iErr;
  }
 -SQLITE_PRIVATE int sqlite3CorruptError(int lineno){
 +SQLITE_PRIVATE int sqlite3CorruptError(int lineno, sqlite3CorruptContext *context){
-+  testcase( sqlite3GlobalConfig.xLog!=0 );
+   testcase( sqlite3GlobalConfig.xLog!=0 );
+-  return sqlite3ReportError(SQLITE_CORRUPT, lineno, "database corruption");
 +  if (context!=NULL && sqlite3GlobalConfig.xCorruption != 0) {
 +    char zMsg[SQLITE_PRINT_BUF_SIZE] = {0};   /* Complete corruption log message */
 +    sqlite3_snprintf(sizeof(zMsg), zMsg, "pgno:%u,type:%d,range:{%d,%d},line:%d",
@@ -14062,13 +14082,12 @@ index 533e64c..e260e33 100755
 +  return sqlite3ReportError(SQLITE_CORRUPT, lineno, zCorruptMsg);
 +}
 +SQLITE_PRIVATE int sqlite3BinlogError(int lineno){
-   testcase( sqlite3GlobalConfig.xLog!=0 );
--  return sqlite3ReportError(SQLITE_CORRUPT, lineno, "database corruption");
++  testcase( sqlite3GlobalConfig.xLog!=0 );
 +  return sqlite3ReportError(SQLITE_INTERNAL, lineno, "binlogErr");
  }
  SQLITE_PRIVATE int sqlite3MisuseError(int lineno){
    testcase( sqlite3GlobalConfig.xLog!=0 );
-@@ -183576,114 +191584,6 @@ SQLITE_EXTENSION_INIT3
+@@ -183576,114 +191596,6 @@ SQLITE_EXTENSION_INIT3
  ** the tokenization rules supplied by a specific sqlite3_tokenizer
  ** object.
  */
@@ -14183,7 +14202,7 @@ index 533e64c..e260e33 100755
  
  int fts3_global_term_cnt(int iTerm, int iCol);
  int fts3_term_cnt(int iTerm, int iCol);
-@@ -188235,9 +196135,6 @@ SQLITE_PRIVATE void sqlite3Fts3PorterTokenizerModule(sqlite3_tokenizer_module co
+@@ -188235,9 +196147,6 @@ SQLITE_PRIVATE void sqlite3Fts3PorterTokenizerModule(sqlite3_tokenizer_module co
  #ifndef SQLITE_DISABLE_FTS3_UNICODE
  SQLITE_PRIVATE void sqlite3Fts3UnicodeTokenizer(sqlite3_tokenizer_module const**ppModule);
  #endif
@@ -14193,7 +14212,7 @@ index 533e64c..e260e33 100755
  
  /*
  ** Initialize the fts3 extension. If this extension is built as part
-@@ -188256,7 +196153,14 @@ SQLITE_PRIVATE int sqlite3Fts3Init(sqlite3 *db){
+@@ -188256,7 +196165,14 @@ SQLITE_PRIVATE int sqlite3Fts3Init(sqlite3 *db){
  
  #ifdef SQLITE_ENABLE_ICU
    const sqlite3_tokenizer_module *pIcu = 0;
@@ -14209,7 +14228,7 @@ index 533e64c..e260e33 100755
  #endif
  
  #ifndef SQLITE_DISABLE_FTS3_UNICODE
-@@ -188292,7 +196196,7 @@ SQLITE_PRIVATE int sqlite3Fts3Init(sqlite3 *db){
+@@ -188292,7 +196208,7 @@ SQLITE_PRIVATE int sqlite3Fts3Init(sqlite3 *db){
       || sqlite3Fts3HashInsert(&pHash->hash, "unicode61", 10, (void *)pUnicode)
  #endif
  #ifdef SQLITE_ENABLE_ICU
@@ -14218,7 +14237,7 @@ index 533e64c..e260e33 100755
  #endif
      ){
        rc = SQLITE_NOMEM;
-@@ -200823,6 +208727,7 @@ static int fts3BestSnippet(
+@@ -200823,6 +208739,7 @@ static int fts3BestSnippet(
    sqlite3_int64 nByte;            /* Number of bytes of space to allocate */
    int iBestScore = -1;            /* Best snippet score found so far */
    int i;                          /* Loop counter */
@@ -14226,7 +14245,7 @@ index 533e64c..e260e33 100755
  
    memset(&sIter, 0, sizeof(sIter));
  
-@@ -200851,9 +208756,12 @@ static int fts3BestSnippet(
+@@ -200851,9 +208768,12 @@ static int fts3BestSnippet(
    sIter.nSnippet = nSnippet;
    sIter.nPhrase = nList;
    sIter.iCurrent = -1;
@@ -14242,7 +14261,7 @@ index 533e64c..e260e33 100755
    if( rc==SQLITE_OK ){
  
      /* Set the *pmSeen output variable. */
-@@ -201880,6 +209788,39 @@ static int fts3ExprTermOffsetInit(Fts3Expr *pExpr, int iPhrase, void *ctx){
+@@ -201880,6 +209800,39 @@ static int fts3ExprTermOffsetInit(Fts3Expr *pExpr, int iPhrase, void *ctx){
    return rc;
  }
  
@@ -14282,7 +14301,7 @@ index 533e64c..e260e33 100755
  /*
  ** Implementation of offsets() function.
  */
-@@ -201916,6 +209857,12 @@ SQLITE_PRIVATE void sqlite3Fts3Offsets(
+@@ -201916,6 +209869,12 @@ SQLITE_PRIVATE void sqlite3Fts3Offsets(
    sCtx.iDocid = pCsr->iPrevId;
    sCtx.pCsr = pCsr;
  
@@ -14295,7 +14314,7 @@ index 533e64c..e260e33 100755
    /* Loop through the table columns, appending offset information to
    ** string-buffer res for each column.
    */
-@@ -207605,7 +215552,17 @@ static int nodeWrite(Rtree *pRtree, RtreeNode *pNode){
+@@ -207605,7 +215564,17 @@ static int nodeWrite(Rtree *pRtree, RtreeNode *pNode){
      sqlite3_bind_null(p, 2);
      if( pNode->iNode==0 && rc==SQLITE_OK ){
        pNode->iNode = sqlite3_last_insert_rowid(pRtree->db);
@@ -14314,7 +14333,7 @@ index 533e64c..e260e33 100755
      }
    }
    return rc;
-@@ -213031,829 +220988,6 @@ SQLITE_API int sqlite3_rtree_init(
+@@ -213031,829 +221000,6 @@ SQLITE_API int sqlite3_rtree_init(
  #endif
  
  /************** End of rtree.c ***********************************************/
@@ -15144,7 +15163,7 @@ index 533e64c..e260e33 100755
  /************** Begin file sqlite3rbu.c **************************************/
  /*
  ** 2014 August 30
-@@ -221599,7 +228733,9 @@ static int sessionVarintLen(int iVal){
+@@ -221599,7 +228745,9 @@ static int sessionVarintLen(int iVal){
  ** bytes read.
  */
  static int sessionVarintGet(const u8 *aBuf, int *piVal){
@@ -15155,7 +15174,7 @@ index 533e64c..e260e33 100755
  }
  
  /* Load an unaligned and unsigned 32-bit integer */
-@@ -226186,7 +233322,7 @@ static int sessionApplyOneOp(
+@@ -226186,7 +233334,7 @@ static int sessionApplyOneOp(
      for(i=0; rc==SQLITE_OK && i<nCol; i++){
        sqlite3_value *pOld = sessionChangesetOld(pIter, i);
        sqlite3_value *pNew = sessionChangesetNew(pIter, i);
@@ -15164,7 +15183,7 @@ index 533e64c..e260e33 100755
          rc = sessionBindValue(pUp, i*2+2, pOld);
        }
        if( rc==SQLITE_OK && pNew ){
-@@ -226389,9 +233525,9 @@ static int sessionChangesetApply(
+@@ -226389,9 +233537,9 @@ static int sessionChangesetApply(
    int schemaMismatch = 0;
    int rc = SQLITE_OK;             /* Return code */
    const char *zTab = 0;           /* Name of current table */
@@ -15175,7 +15194,7 @@ index 533e64c..e260e33 100755
  
    assert( xConflict!=0 );
  
-@@ -226407,15 +233543,16 @@ static int sessionChangesetApply(
+@@ -226407,15 +233555,16 @@ static int sessionChangesetApply(
    if( rc==SQLITE_OK ){
      rc = sqlite3_exec(db, "PRAGMA defer_foreign_keys = 1", 0, 0, 0);
    }
@@ -15194,7 +15213,7 @@ index 533e64c..e260e33 100755
  
        rc = sessionRetryConstraints(
            db, pIter->bPatchset, zTab, &sApply, xConflict, pCtx
-@@ -226450,7 +233587,6 @@ static int sessionChangesetApply(
+@@ -226450,7 +233599,6 @@ static int sessionChangesetApply(
            rc = SQLITE_NOMEM;
            break;
          }
@@ -15202,7 +15221,7 @@ index 533e64c..e260e33 100755
          sApply.azCol = (const char **)zTab;
        }else{
          int nMinCol = 0;
-@@ -226502,7 +233638,6 @@ static int sessionChangesetApply(
+@@ -226502,7 +233650,6 @@ static int sessionChangesetApply(
              sApply.bStat1 = 0;
            }
          }
@@ -15210,7 +15229,7 @@ index 533e64c..e260e33 100755
        }
      }
  
-@@ -234866,7 +242001,7 @@ static void sqlite3Fts5ParseSetDistance(
+@@ -234866,7 +242013,7 @@ static void sqlite3Fts5ParseSetDistance(
                );
            return;
          }
@@ -15219,7 +15238,7 @@ index 533e64c..e260e33 100755
        }
      }else{
        nNear = FTS5_DEFAULT_NEARDIST;
-@@ -237449,7 +244584,7 @@ static void fts5DataRelease(Fts5Data *pData){
+@@ -237449,7 +244596,7 @@ static void fts5DataRelease(Fts5Data *pData){
  static Fts5Data *fts5LeafRead(Fts5Index *p, i64 iRowid){
    Fts5Data *pRet = fts5DataRead(p, iRowid);
    if( pRet ){
@@ -15228,7 +15247,7 @@ index 533e64c..e260e33 100755
        p->rc = FTS5_CORRUPT;
        fts5DataRelease(pRet);
        pRet = 0;
-@@ -241807,31 +248942,31 @@ static void fts5DoSecureDelete(
+@@ -241807,31 +248954,31 @@ static void fts5DoSecureDelete(
        ** is another term following it on this page. So the subsequent term
        ** needs to be moved to replace the term associated with the entry
        ** being removed. */
@@ -15270,7 +15289,7 @@ index 533e64c..e260e33 100755
            p->rc = FTS5_CORRUPT;
          }else if( nPrefix2>nPrefix ){
            memcpy(&aPg[iOff], &pSeg->term.p[nPrefix], nPrefix2-nPrefix);
-@@ -241862,7 +248997,7 @@ static void fts5DoSecureDelete(
+@@ -241862,7 +249009,7 @@ static void fts5DoSecureDelete(
          u8 *aTermIdx = &pTerm->p[pTerm->szLeaf];
          int nTermIdx = pTerm->nn - pTerm->szLeaf;
          int iTermIdx = 0;
@@ -15279,7 +15298,7 @@ index 533e64c..e260e33 100755
  
          while( 1 ){
            u32 iVal = 0;
-@@ -241873,12 +249008,15 @@ static void fts5DoSecureDelete(
+@@ -241873,12 +249020,15 @@ static void fts5DoSecureDelete(
          }
          nTermIdx = iTermIdx;
  
@@ -15301,7 +15320,7 @@ index 533e64c..e260e33 100755
          }
        }
        fts5DataRelease(pTerm);
-@@ -241898,31 +249036,38 @@ static void fts5DoSecureDelete(
+@@ -241898,31 +249048,38 @@ static void fts5DoSecureDelete(
      const int nMove = nPg - iNextOff;     /* Number of bytes to move */
      int nShift = iNextOff - iOff;         /* Distance to move them */
  
@@ -15347,7 +15366,7 @@ index 533e64c..e260e33 100755
    }
    sqlite3_free(aIdx);
  }
-@@ -242461,7 +249606,7 @@ static void fts5MergeRowidLists(
+@@ -242461,7 +249618,7 @@ static void fts5MergeRowidLists(
    (void)nBuf;
    memset(&out, 0, sizeof(out));
    assert( nBuf==1 );
@@ -15356,7 +15375,7 @@ index 533e64c..e260e33 100755
    if( p->rc ) return;
  
    fts5NextRowid(p1, &i1, &iRowid1);
-@@ -242469,12 +249614,12 @@ static void fts5MergeRowidLists(
+@@ -242469,12 +249626,12 @@ static void fts5MergeRowidLists(
    while( i1>=0 || i2>=0 ){
      if( i1>=0 && (i2<0 || iRowid1<iRowid2) ){
        assert( iOut==0 || iRowid1>iOut );
@@ -15371,7 +15390,7 @@ index 533e64c..e260e33 100755
        iOut = iRowid2;
        if( i1>=0 && iRowid1==iRowid2 ){
          fts5NextRowid(p1, &i1, &iRowid1);
-@@ -243968,9 +251113,13 @@ static void fts5IndexIntegrityCheckSegment(
+@@ -243968,9 +251125,13 @@ static void fts5IndexIntegrityCheckSegment(
          p->rc = FTS5_CORRUPT;
        }else{
          iOff += fts5GetVarint32(&pLeaf->p[iOff], nTerm);
@@ -15388,7 +15407,7 @@ index 533e64c..e260e33 100755
        }
  
        fts5IntegrityCheckPgidx(p, pLeaf);
-@@ -252932,3 +260081,6962 @@ SQLITE_API int sqlite3_stmt_init(
+@@ -252932,3 +260093,6962 @@ SQLITE_API int sqlite3_stmt_init(
  /* Return the source-id for this library */
  SQLITE_API const char *sqlite3_sourceid(void){ return SQLITE_SOURCE_ID; }
  /************************** End of sqlite3.c ******************************/
