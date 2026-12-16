@@ -76,6 +76,7 @@ typedef struct BinlogSearchResultSet{
 typedef enum BinlogHwmSetMode {
   BINLOG_PERSIST_MODE = 0,
   BINLOG_CACHE_MODE = 1,
+  BINLOG_INVALIDATE_CACHE_MODE = 2,
   BINLOG_MODE_MAX,
 } BinlogHwmSetModeE;
 
