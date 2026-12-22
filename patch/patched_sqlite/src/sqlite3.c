@@ -139893,19 +139893,19 @@ SQLITE_PRIVATE void sqlite3Insert(
   */
   if( pColumn==0 && nColumn>0 ){
     ipkColumn = pTab->iPKey;
-#ifndef SQLITE_OMIT_GENERATED_COLUMNS
-    if( ipkColumn>=0 && (pTab->tabFlags & TF_HasGenerated)!=0 ){
+    if( ipkColumn>=0 && (pTab->tabFlags & (TF_HasGenerated|TF_HasHidden))!=0 ){
       testcase( pTab->tabFlags & TF_HasVirtual );
       testcase( pTab->tabFlags & TF_HasStored );
+      testcase( pTab->tabFlags & TF_HasHidden );
       for(i=ipkColumn-1; i>=0; i--){
-        if( pTab->aCol[i].colFlags & COLFLAG_GENERATED ){
+        if( pTab->aCol[i].colFlags & COLFLAG_NOINSERT ){
           testcase( pTab->aCol[i].colFlags & COLFLAG_VIRTUAL );
           testcase( pTab->aCol[i].colFlags & COLFLAG_STORED );
+          testcase( pTab->aCol[i].colFlags & COLFLAG_HIDDEN );
           ipkColumn--;
         }
       }
     }
-#endif
 
     /* Make sure the number of columns in the source data matches the number
     ** of columns to be inserted into the table.
@@ -161029,19 +161029,22 @@ SQLITE_PRIVATE void sqlite3UpsertDoUpdate(
 static int execSql(sqlite3 *db, char **pzErrMsg, const char *zSql){
   sqlite3_stmt *pStmt;
   int rc;
+  int bSelect;            /* True if zSql is a SELECT statement */
 
   /* printf("SQL: [%s]\n", zSql); fflush(stdout); */
   rc = sqlite3_prepare_v2(db, zSql, -1, &pStmt, 0);
   if( rc!=SQLITE_OK ) return rc;
+  bSelect = sqlite3_strnicmp(zSql,"SELECT",6)==0;
   while( SQLITE_ROW==(rc = sqlite3_step(pStmt)) ){
     const char *zSubSql = (const char*)sqlite3_column_text(pStmt,0);
-    assert( sqlite3_strnicmp(zSql,"SELECT",6)==0 );
     /* The secondary SQL must be one of CREATE TABLE, CREATE INDEX,
     ** or INSERT.  Historically there have been attacks that first
     ** corrupt the sqlite_schema.sql field with other kinds of statements
     ** then run VACUUM to get those statements to execute at inappropriate
-    ** times. */
-    if( zSubSql
+    ** times.  Only rows from a SELECT are run, so that rows returned by
+    ** a corrupt INSERT...RETURNING cannot cause unbounded recursion. */
+    if( bSelect
+     && zSubSql
      && (strncmp(zSubSql,"CRE",3)==0 || strncmp(zSubSql,"INS",3)==0)
     ){
       rc = execSql(db, pzErrMsg, zSubSql);
@@ -217404,6 +217407,7 @@ static int fixLeafParent(Rtree *pRtree, RtreeNode *pLeaf){
     if( rc==SQLITE_ROW ){
       RtreeNode *pTest;           /* Used to test for reference loops */
       i64 iNode;                  /* Node number of parent node */
+      int n = 0;                  /* Number of nodes in list already */
 
       /* Before setting pChild->pParent, test that we are not creating a
       ** loop of references (as we would if, say, pChild==pParent). We don't
@@ -217411,8 +217415,8 @@ static int fixLeafParent(Rtree *pRtree, RtreeNode *pLeaf){
       ** the referenced counted node structures.
       */
       iNode = sqlite3_column_int64(pRtree->pReadParent, 0);
-      for(pTest=pLeaf; pTest && pTest->iNode!=iNode; pTest=pTest->pParent);
-      if( pTest==0 ){
+      for(pTest=pLeaf; pTest && pTest->iNode!=iNode; pTest=pTest->pParent) n++;
+      if( pTest==0 && n<=pRtree->iDepth ){
         rc2 = nodeAcquire(pRtree, iNode, 0, &pChild->pParent);
       }
     }
@@ -235547,6 +235551,14 @@ typedef sqlite3_uint64 u64;
 #define FTS5_MAX_TOKEN_SIZE 32768
 
 /*
+** Each time a blob is read from the %_data table, it is padded with this
+** many zero bytes. This makes it easier to decode the various record formats
+** without overreading if the records are corrupt.
+*/
+#define FTS5_DATA_ZERO_PADDING 8
+#define FTS5_DATA_PADDING 20
+
+/*
 ** Maximum number of prefix indexes on single FTS5 table. This must be
 ** less than 32. If it is set to anything large than that, an #error
 ** directive in fts5_index.c will cause the build to fail.
@@ -238785,8 +238797,13 @@ static int sqlite3Fts5PoslistNext64(
       iOff = ((i64)iVal) << 32;
       assert( iOff>=0 );
       fts5FastGetVarint32(a, i, iVal);
-      if( iVal<2 ){
-        /* This is a corrupt record. So stop parsing it here. */
+      if( iVal<2 || i>n ){
+        /* This is a corrupt record. The "iVal<2" case is a malformed
+        ** position. The "i>n" case is a column marker that is the last
+        ** thing in the position list, so that the two varints above were
+        ** read from the bytes that follow it (the next entry's rowid delta
+        ** and size, or buffer padding) instead of from this position list.
+        ** Either way, stop parsing the record here. */
         *piOff = -1;
         return 1;
       }
@@ -239877,7 +239894,14 @@ static int sqlite3Fts5ConfigSetValue(
     if( pgsz<32 || pgsz>FTS5_MAX_PAGE_SIZE ){
       *pbBadkey = 1;
     }else{
-      pConfig->pgsz = pgsz;
+      /* In practice, a leaf page may be larger than the configured maximum
+      ** size by up to 14 bytes - a rowid varint (9 bytes) followed by a
+      ** position-list size varint (5 bytes). Because the size of the leaf is
+      ** stored in an unsigned 16-bit field, the configured size must be
+      ** small enough that this cannot overflow. FTS5_DATA_PADDING is the
+      ** number of bytes by which leaf buffers are over-allocated to allow
+      ** for the same thing.  */
+      pConfig->pgsz = MIN(pgsz, (0xFFFF - FTS5_DATA_PADDING));
     }
   }
 
@@ -240512,6 +240536,7 @@ static int sqlite3Fts5ExprAnd(Fts5Expr **pp1, Fts5Expr *p2){
     *pp1 = p2;
   }
 
+  sqlite3_free(sParse.zErr);
   return sParse.rc;
 }
 
@@ -240957,7 +240982,16 @@ static int fts5ExprNearTest(
         if( bMatch==0 ) break;
       }else{
         Fts5IndexIter *pIter = pPhrase->aTerm[0].pIter;
-        fts5BufferSet(&rc, &pPhrase->poslist, pIter->nData, pIter->pData);
+        Fts5Buffer *pBuf = &pPhrase->poslist;
+
+        /* Add zero padding following the position list, so that decoding a
+        ** corrupt list that ends with a truncated varint does not read past
+        ** the end of the buffer.  */
+        pBuf->n = 0;
+        if( 0==fts5BufferGrow(&rc, pBuf, pIter->nData+FTS5_DATA_ZERO_PADDING) ){
+          fts5BufferSet(&rc, pBuf, pIter->nData, pIter->pData);
+          memset(&pBuf->p[pBuf->n], 0, FTS5_DATA_ZERO_PADDING);
+        }
       }
     }
 
@@ -244060,14 +244094,6 @@ static int sqlite3Fts5Corrupt() { return SQLITE_CORRUPT_VTAB; }
 #endif
 
 
-/*
-** Each time a blob is read from the %_data table, it is padded with this
-** many zero bytes. This makes it easier to decode the various record formats
-** without overreading if the records are corrupt.
-*/
-#define FTS5_DATA_ZERO_PADDING 8
-#define FTS5_DATA_PADDING 20
-
 typedef struct Fts5Data Fts5Data;
 typedef struct Fts5DlidxIter Fts5DlidxIter;
 typedef struct Fts5DlidxLvl Fts5DlidxLvl;
@@ -245937,6 +245963,12 @@ static void fts5SegIterNext_None(
       const char *zTerm = 0;
       int nList;
       sqlite3Fts5HashScanNext(p->pHash);
+      /* Advancing the scan finalizes the size field of the position list
+      ** just stepped over (see sqlite3Fts5HashScanEntry()), so it can no
+      ** longer be appended to. Clear the bDelete flag here for the same
+      ** reason it is cleared in fts5SegIterHashInit(): to prevent a
+      ** subsequent write from appending to a finalized posting. */
+      p->bDelete = 0;
       sqlite3Fts5HashScanEntry(p->pHash, &zTerm, &pList, &nList);
       if( pList==0 ) goto next_none_eof;
       pIter->pLeaf->p = (u8*)pList;
@@ -246013,6 +246045,8 @@ static void fts5SegIterNext(
     assert( (pIter->flags & FTS5_SEGITER_ONETERM) || pbNewTerm );
     if( 0==(pIter->flags & FTS5_SEGITER_ONETERM) ){
       sqlite3Fts5HashScanNext(p->pHash);
+      /* See the comment on the same assignment in fts5SegIterNext_None(). */
+      p->bDelete = 0;
       sqlite3Fts5HashScanEntry(p->pHash, &zTerm, &pList, &nList);
     }
     if( pList==0 ){
@@ -248000,6 +248034,7 @@ static void fts5WriteFlushLeaf(Fts5Index *p, Fts5SegWriter *pWriter){
 
   /* Set the szLeaf header field. */
   assert( 0==fts5GetU16(&pPage->buf.p[2]) );
+  assert_nc( pPage->buf.n<=0xFFFF );
   fts5PutU16(&pPage->buf.p[2], (u16)pPage->buf.n);
 
   if( pWriter->bFirstTermInPage ){
@@ -252285,6 +252320,12 @@ struct Fts5Sorter {
 
 
 /*
+** Pointer type used with sqlite3_result_pointer() and sqlite3_value_pointer()
+** to pass FTS5 cursors to auxiliary functions.
+*/
+#define FTS5_CURSOR_PTR "fts5cursor"
+
+/*
 ** Virtual-table cursor object.
 **
 ** iSpecial:
@@ -254560,15 +254601,15 @@ static void fts5ApiCallback(
 
   Fts5Auxiliary *pAux;
   Fts5Cursor *pCsr;
-  i64 iCsrId;
 
   assert( argc>=1 );
   pAux = (Fts5Auxiliary*)sqlite3_user_data(context);
-  iCsrId = sqlite3_value_int64(argv[0]);
 
-  pCsr = fts5CursorFromCsrid(pAux->pGlobal, iCsrId);
-  if( pCsr==0 || pCsr->ePlan==0 ){
-    char *zErr = sqlite3_mprintf("no such cursor: %lld", iCsrId);
+  pCsr = (Fts5Cursor*)sqlite3_value_pointer(argv[0], FTS5_CURSOR_PTR);
+  if( pCsr==0 || pCsr->ePlan==0 || pCsr->ePlan==FTS5_PLAN_SPECIAL
+   || CsrFlagTest(pCsr, FTS5CSR_EOF)
+  ){
+    char *zErr = sqlite3_mprintf("no such cursor");
     sqlite3_result_error(context, zErr, -1);
     sqlite3_free(zErr);
   }else{
@@ -254685,10 +254726,12 @@ static int fts5ColumnMethod(
 
   if( iCol==pConfig->nCol ){
     /* User is requesting the value of the special column with the same name
-    ** as the table. Return the cursor integer id number. This value is only
-    ** useful in that it may be passed as the first argument to an FTS5
-    ** auxiliary function.  */
-    sqlite3_result_int64(pCtx, pCsr->iCsrId);
+    ** as the table. Return a pointer to the cursor, using the pointer-passing
+    ** interface. SQL sees this value as NULL. It is only useful in that it 
+    ** may be passed as the first argument to an FTS5 auxiliary function. A
+    ** pointer is used instead of an integer id so that SQL code cannot forge
+    ** a reference to some other cursor.  */
+    sqlite3_result_pointer(pCtx, (void*)pCsr, FTS5_CURSOR_PTR, 0);
   }else if( iCol==pConfig->nCol+1 ){
 
     /* The value of the "rank" column. */
