@@ -5399,6 +5399,7 @@ typedef struct BinlogSearchHwm {
 typedef enum BinlogHwmSetMode {
     BINLOG_PERSIST_MODE = 0,
     BINLOG_CACHE_MODE = 1,
+    BINLOG_INVALIDATE_CACHE_MODE = 2,
     BINLOG_MODE_MAX,
 } BinlogHwmSetModeE;
 
@@ -17824,6 +17825,7 @@ typedef struct BinlogReadResult {
 #define BINLOG_ERR_CAT_EXEC     5
 #define BINLOG_ERR_CAT_LOCK     6
 #define BINLOG_ERR_CAT_INTERNAL 7
+#define BINLOG_ERR_CAT_NO_TABLE 8
 
 #define BINLOG_REPORT_ERR(scene, cat) (((scene) << 16) | (cat))
 #define BINLOG_ERR_MSG_MAX_LEN 384
@@ -17945,7 +17947,8 @@ typedef struct Sqlite3BinlogApiInfo {
 } Sqlite3BinlogApiInfo;
  
 SQLITE_PRIVATE int sqlite3BinlogStmtPrepare(sqlite3 *db, BinlogReadModeE readMode, Sqlite3BinlogStmt *bStmt);
-SQLITE_PRIVATE int sqlite3BinlogStmtStep(sqlite3 *db, Sqlite3BinlogStmt *bStmt, char **sql, Table **pOutTable);
+SQLITE_PRIVATE int sqlite3BinlogStmtStep(sqlite3 *db, Sqlite3BinlogStmt *bStmt, char **sql, Table **pOutTable,
+  const char **pNoTableName);
 SQLITE_PRIVATE void sqlite3BinlogStmtFinalize(sqlite3 *db, Sqlite3BinlogStmt *bStmt);
  
 SQLITE_PRIVATE int sqlite3BinlogInitApi(sqlite3 *db);
@@ -96763,7 +96766,7 @@ SQLITE_API int sqlite3_is_support_binlog(const char *notUsed)
 
 SQLITE_API int sqlite3_set_search_hwm_binlog(sqlite3 *srcDb, BinlogSearchHwmT *hwm, BinlogHwmSetModeE setMode)
 {
-  if (srcDb == NULL || hwm == NULL) {
+  if (srcDb == NULL) {
     sqlite3_log(SQLITE_ERROR, "set binlog search hwm is null");
     return SQLITE_ERROR;
   }
@@ -266530,7 +266533,8 @@ SQLITE_PRIVATE Table *sqliteBinlogGetTable(sqlite3 *db, const char *pTableName, 
   return pTable;
 }
 
-SQLITE_PRIVATE char *sqlite3BinlogGetEventSql(sqlite3 *db, BinlogEventT *event, Table **pOutTable, int *rc)
+SQLITE_PRIVATE char *sqlite3BinlogGetEventSql(sqlite3 *db, BinlogEventT *event, Table **pOutTable,
+  const char **pNoTableName, int *rc)
 {
   assert( event!=NULL );
   switch (event->head.eventType) {
@@ -266540,6 +266544,10 @@ SQLITE_PRIVATE char *sqlite3BinlogGetEventSql(sqlite3 *db, BinlogEventT *event, 
       char *pTableName = (char *)event->body;
       *pOutTable = sqliteBinlogGetTable(db, pTableName, rc);
       if (*pOutTable == NULL) {
+        if (pNoTableName != NULL && (*rc == SQLITE_OK || *rc == SQLITE_ROW)) {
+          /* prepare/step on sqlite_master succeeded, the table really does not exist */
+          *pNoTableName = pTableName;
+        }
         *rc = SQLITE_ERROR;
         sqlite3_log(SQLITE_WARNING, "binlog find no table, rc=%d", *rc);
       } else {
@@ -266563,7 +266571,8 @@ SQLITE_PRIVATE char *sqlite3BinlogGetEventSql(sqlite3 *db, BinlogEventT *event, 
   }
 }
 
-SQLITE_PRIVATE int sqlite3BinlogStmtStep(sqlite3 *db, Sqlite3BinlogStmt *bStmt, char **sql, Table **pOutTable)
+SQLITE_PRIVATE int sqlite3BinlogStmtStep(sqlite3 *db, Sqlite3BinlogStmt *bStmt, char **sql, Table **pOutTable,
+  const char **pNoTableName)
 {
   if (bStmt == NULL || bStmt->cursor == NULL || sql == NULL) {
     sqlite3_log(SQLITE_ERROR, "binlog stmt step parameter is null");
@@ -266578,7 +266587,7 @@ SQLITE_PRIVATE int sqlite3BinlogStmtStep(sqlite3 *db, Sqlite3BinlogStmt *bStmt, 
     return SQLITE_ERROR;
   }
   int rc = SQLITE_OK;
-  *sql = sqlite3BinlogGetEventSql(db, event, pOutTable, &rc);
+  *sql = sqlite3BinlogGetEventSql(db, event, pOutTable, pNoTableName, &rc);
   if (rc != SQLITE_OK){
     return rc;
   }
@@ -266796,8 +266805,9 @@ SQLITE_PRIVATE int sqlite3BinlogReplay(sqlite3 *srcDb, sqlite3 *destDb)
     }
     char *bSql = NULL;
     Table *pTab = NULL;
+    const char *pNoTable = NULL;
     int isExecFail = 0;
-    while ((res = sqlite3BinlogStmtStep(destDb, &bStmt, &bSql, &pTab)) == SQLITE_ROW) {
+    while ((res = sqlite3BinlogStmtStep(destDb, &bStmt, &bSql, &pTab, &pNoTable)) == SQLITE_ROW) {
       if (bSql == NULL) {
         continue;
       }
@@ -266812,12 +266822,18 @@ SQLITE_PRIVATE int sqlite3BinlogReplay(sqlite3 *srcDb, sqlite3 *destDb)
     }
     if (res != SQLITE_DONE && res != SQLITE_OK) {
       int category = isExecFail ? BINLOG_ERR_CAT_EXEC : BINLOG_ERR_CAT_INTERNAL;
-      if (sqlite3BinlogIsLockErrno(res)) {
+      const char *detail = isExecFail ? "exec replay sql failed" : "replay decode/step failed";
+      char detailBuf[BINLOG_ERR_MSG_MAX_LEN];
+      if (!isExecFail && pNoTable != NULL) {
+        /* prepare/step on the dest db is fine, the replayed table is missing there */
+        category = BINLOG_ERR_CAT_NO_TABLE;
+        sqlite3_snprintf(sizeof(detailBuf), detailBuf, "replay table not found: %s", pNoTable);
+        detail = detailBuf;
+      } else if (sqlite3BinlogIsLockErrno(res)) {
         category = BINLOG_ERR_CAT_LOCK;
       }
       sqlite3BinlogReportError(srcDb, BINLOG_ERR_SCENE_REPLAY, category,
-          res, bStmt.cursor, (int)bStmt.curIdx, -1, 0,
-          isExecFail ? "exec replay sql failed" : "replay decode/step failed");
+          res, bStmt.cursor, (int)bStmt.curIdx, -1, 0, detail);
     }
     sqlite3BinlogStmtFinalize(srcDb, &bStmt);
     if (res != SQLITE_DONE) {
