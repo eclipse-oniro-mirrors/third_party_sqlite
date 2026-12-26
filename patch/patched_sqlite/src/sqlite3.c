@@ -20959,7 +20959,9 @@ static size_t sqlite3base16Encode(const unsigned char *buffer, size_t bufSize, c
 */
 SQLITE_PRIVATE int sqlite3ReportError(int iErr, int lineno, const char *zType);
 SQLITE_PRIVATE int sqlite3CorruptError(int lineno, sqlite3CorruptContext *context);
+#ifdef SQLITE_ENABLE_BINLOG
 SQLITE_PRIVATE int sqlite3BinlogError(int);
+#endif
 SQLITE_PRIVATE int sqlite3MisuseError(int);
 SQLITE_PRIVATE int sqlite3CantopenError(int);
 #define SQLITE_CORRUPT_REPORT(context) sqlite3CorruptError(__LINE__,(context))
@@ -66561,8 +66563,8 @@ SQLITE_PRIVATE int sqlite3PagerOpen(
   **
   */
   int fileExtSz = 0;
-  int lockExtSz = 0;
 #ifdef SQLITE_ENABLE_PAGE_COMPRESS
+  int lockExtSz = 0;
   if( sqlite3_stricmp(pVfs->zName, "compressvfs")==0 ){
     fileExtSz = 8;  /* 8 means the size of suffix:"compress" */
     lockExtSz = 13;  /* 13 means the size of suffix:"-lockcompress" */
@@ -72665,7 +72667,9 @@ static int walBeginShmUnreliable(Wal *pWal, int *pChanged){
 ** so it takes care to hold an exclusive lock on the corresponding
 ** WAL_READ_LOCK() while changing values.
 */
+#if SQLITE_OS_UNIX
 static void DumpLocksByWal(Wal *pWal);
+#endif
 static int walTryBeginRead(Wal *pWal, int *pChanged, int useWal, int cnt){
   volatile WalCkptInfo *pInfo;    /* Checkpoint information in wal-index */
   u32 mxReadMark;                 /* Largest aReadMark[] value */
@@ -78063,8 +78067,12 @@ static void pageReinit(DbPage *pData){
   }
 }
 
+#if SQLITE_OS_UNIX || defined(SQLITE_META_DWR)
 static void DumpLocksByPager(Pager *pPager);
+#endif
+#if SQLITE_OS_UNIX
 static void BusyLogScene(BtShared *pBt);
+#endif
 /*
 ** Invoke the busy handler for a btree.
 */
@@ -143551,10 +143559,13 @@ static int sqlite3LoadExtension(
   char *zAltEntry = 0;
   void **aHandle;
   u64 nMsg = strlen(zFile);
+#if SQLITE_OS_UNIX || SQLITE_OS_WIN
   int ii;
+#endif
   int rc;
 
   /* Shared library endings to try if zFile cannot be loaded as written */
+#if SQLITE_OS_UNIX || SQLITE_OS_WIN
   static const char *azEndings[] = {
 #if SQLITE_OS_WIN
      "dll"
@@ -143564,6 +143575,7 @@ static int sqlite3LoadExtension(
      "so"
 #endif
   };
+#endif /* SQLITE_OS_UNIX || SQLITE_OS_WIN */
 
 
   if( pzErrMsg ) *pzErrMsg = 0;
@@ -189683,10 +189695,12 @@ SQLITE_PRIVATE int sqlite3CorruptError(int lineno, sqlite3CorruptContext *contex
   }
   return sqlite3ReportError(SQLITE_CORRUPT, lineno, zCorruptMsg);
 }
+#ifdef SQLITE_ENABLE_BINLOG
 SQLITE_PRIVATE int sqlite3BinlogError(int lineno){
   testcase( sqlite3GlobalConfig.xLog!=0 );
   return sqlite3ReportError(SQLITE_INTERNAL, lineno, "binlogErr");
 }
+#endif
 SQLITE_PRIVATE int sqlite3MisuseError(int lineno){
   testcase( sqlite3GlobalConfig.xLog!=0 );
   return sqlite3ReportError(SQLITE_MISUSE, lineno, "misuse");
@@ -260173,7 +260187,7 @@ static inline int OsGetTid(void)
 
 #ifdef SQLITE_CKSUMVFS_STATIC
 extern sqlite3_file *cksmvfsGetOrigFile(sqlite3_file *file);
-#else
+#elif SQLITE_OS_UNIX
 static sqlite3_file *cksmvfsGetOrigFile(sqlite3_file *file) {
   return file;
 }
@@ -260183,6 +260197,7 @@ static sqlite3_file *cksmvfsGetOrigFile(sqlite3_file *file) {
 #define SQLITE_CHECK_FILE_ID_CKSM 2
 #define SQLITE_CHECK_FILE_ID_COMPRESS 3
 
+#if defined(SQLITE_HAS_CODEC) || defined(SQLITE_META_DWR) || SQLITE_OS_UNIX
 static u8 Sqlite3GetCheckFileId(const sqlite3_vfs *vfs){
   if( vfs==NULL ){
     return 0;
@@ -260198,6 +260213,7 @@ static u8 Sqlite3GetCheckFileId(const sqlite3_vfs *vfs){
 #endif
   return 0;
 }
+#endif /* defined(SQLITE_HAS_CODEC) || defined(SQLITE_META_DWR) || SQLITE_OS_UNIX */
 
 #if SQLITE_OS_UNIX
 // checkFileId should not be 0
@@ -260219,7 +260235,7 @@ static unixFile *Sqlite3GetUnixFile(sqlite3_file *file, u8 checkFileId){
 
 #ifdef SQLITE_HAS_CODEC
 /************** Begin file hw_codec_openssl.h *******************************/
-#ifndef SQLITE_USE_OPENHITLS
+#if !defined(SQLITE_USE_OPENHITLS) && !defined(SQLITE_USE_MBEDTLS)
 #ifndef EXPOSE_INTERNAL_FUNC
 #define CODEC_STATIC static
 #else
@@ -260232,8 +260248,24 @@ typedef struct{
   unsigned char *buffer;
   int bufferSize;
 }Buffer;
-#endif /* !SQLITE_USE_OPENHITLS */
+#endif /* !SQLITE_USE_OPENHITLS && !SQLITE_USE_MBEDTLS */
 /************** End file hw_codec_openssl.h *********************************/
+/************** Begin file hw_codec_mbedtls.h *******************************/
+#ifdef SQLITE_USE_MBEDTLS
+#ifndef EXPOSE_INTERNAL_FUNC
+#define CODEC_STATIC static
+#else
+#define CODEC_STATIC
+#endif
+
+#define DEFAULT_CIPHER "aes-256-gcm"
+
+typedef struct{
+  unsigned char *buffer;
+  int bufferSize;
+}Buffer;
+#endif /* SQLITE_USE_MBEDTLS */
+/************** End file hw_codec_mbedtls.h *********************************/
 /************** Begin file hw_codec_openhitls.h *******************************/
 #ifdef SQLITE_USE_OPENHITLS
 #ifndef EXPOSE_INTERNAL_FUNC
@@ -260324,18 +260356,21 @@ struct CodecVtable{
 
 extern CodecVtable g_opensslCodecOps;
 extern CodecVtable g_openhitlsCodecOps;
+extern CodecVtable g_mbedtlsCodecOps;
 
-/* Compile-time backend selection: openHiTLS (when SQLITE_USE_OPENHITLS
- * is defined) or OpenSSL (default). */
+/* Compile-time backend selection: openHiTLS (SQLITE_USE_OPENHITLS),
+ * mbedtls (SQLITE_USE_MBEDTLS) or OpenSSL (default). */
 #ifdef SQLITE_USE_OPENHITLS
 #define g_codecOps g_openhitlsCodecOps
+#elif defined(SQLITE_USE_MBEDTLS)
+#define g_codecOps g_mbedtlsCodecOps
 #else
 #define g_codecOps g_opensslCodecOps
 #endif
 
 /************** End file hw_codec.h *****************************************/
 /************** Begin file hw_codec_openssl.c *******************************/
-#ifndef SQLITE_USE_OPENHITLS
+#if !defined(SQLITE_USE_OPENHITLS) && !defined(SQLITE_USE_MBEDTLS)
 #include <openssl/rand.h>
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
@@ -260536,7 +260571,7 @@ CodecVtable g_opensslCodecOps = {
   opensslKdf
 };
 
-#endif /* !SQLITE_USE_OPENHITLS */
+#endif /* !SQLITE_USE_OPENHITLS && !SQLITE_USE_MBEDTLS */
 /************** End file hw_codec_openssl.c *********************************/
 /************** Begin file hw_codec_openhitls.c *******************************/
 #ifdef SQLITE_USE_OPENHITLS
@@ -260876,6 +260911,289 @@ CodecVtable g_openhitlsCodecOps = {
 
 #endif  /* SQLITE_USE_OPENHITLS */
 /************** End file hw_codec_openhitls.c *******************************/
+/************** Begin file hw_codec_mbedtls.c *******************************/
+#ifdef SQLITE_USE_MBEDTLS
+#include "mbedtls/gcm.h"
+#include "mbedtls/md.h"
+#include "mbedtls/pkcs5.h"
+#include "mbedtls/ctr_drbg.h"
+#include "mbedtls/entropy.h"
+#include "securec.h"
+
+#define CIPHER_HMAC_ALGORITHM_INVALID 0
+#define CIPHER_HMAC_ALGORITHM_SHA1 1
+#define CIPHER_HMAC_ALGORITHM_SHA256 2
+#define CIPHER_HMAC_ALGORITHM_SHA512 3
+
+/* 穿戴侧无跨端格式约束，默认使用硬件加速的 SHA256（MBEDTLS_SHA256_ALT /
+ * MBEDTLS_PBKDF2_HMAC_ALT）；reserve 仍为 16 + 32 = 48 字节。 */
+#define DEFAULT_HMAC_ALGORITHM CIPHER_HMAC_ALGORITHM_SHA256
+
+#define CIPHER_HMAC_ALGORITHM_NAME_SHA1 "SHA1"
+#define CIPHER_HMAC_ALGORITHM_NAME_SHA256 "SHA256"
+#define CIPHER_HMAC_ALGORITHM_NAME_SHA512 "SHA512"
+
+#define CIPHER_KDF_ALGORITHM_INVALID 0
+#define CIPHER_KDF_ALGORITHM_SHA1 1
+#define CIPHER_KDF_ALGORITHM_SHA256 2
+#define CIPHER_KDF_ALGORITHM_SHA512 3
+
+#define DEFAULT_KDF_ALGORITHM CIPHER_KDF_ALGORITHM_SHA256
+
+#define CIPHER_KDF_ALGORITHM_NAME_SHA1 "KDF_SHA1"
+#define CIPHER_KDF_ALGORITHM_NAME_SHA256 "KDF_SHA256"
+#define CIPHER_KDF_ALGORITHM_NAME_SHA512 "KDF_SHA512"
+
+#define MBEDTLS_CODEC_IV_SIZE 12
+#define MBEDTLS_CODEC_KEY_SIZE 32
+
+typedef struct {
+  mbedtls_gcm_context gcm;
+  int mode;
+} MbedtlsGcmCtx;
+
+static mbedtls_entropy_context g_entropy;
+static mbedtls_ctr_drbg_context g_drbg;
+static int g_codecActive = 0;
+static int g_seedRc = SQLITE_ERROR;
+
+static void mbedtlsCodecActive(void)
+{
+  if (g_codecActive++ > 0) {
+    return;
+  }
+  mbedtls_entropy_init(&g_entropy);
+  mbedtls_ctr_drbg_init(&g_drbg);
+  g_seedRc = mbedtls_ctr_drbg_seed(&g_drbg, mbedtls_entropy_func, &g_entropy,
+                                   (const unsigned char *)"sqlite_codec", 12);
+}
+
+static void mbedtlsCodecDeactive(void)
+{
+  if (g_codecActive == 0 || --g_codecActive > 0) {
+    return;
+  }
+  mbedtls_ctr_drbg_free(&g_drbg);
+  mbedtls_entropy_free(&g_entropy);
+  g_seedRc = SQLITE_ERROR;
+}
+
+static int mbedtlsCodecGetRandom(Buffer *buffer)
+{
+  if (g_codecActive == 0 || g_seedRc != 0 || buffer == NULL ||
+      buffer->buffer == NULL || buffer->bufferSize <= 0) {
+    return SQLITE_ERROR;
+  }
+  return mbedtls_ctr_drbg_random(&g_drbg, buffer->buffer,
+                                 (size_t)buffer->bufferSize) == 0
+             ? SQLITE_OK : SQLITE_ERROR;
+}
+
+static int g_mbedtlsGcmDesc = 1;
+
+static void *mbedtlsCodecGetCipher(const char *cipherName)
+{
+  if (cipherName != NULL && sqlite3StrICmp(cipherName, "aes-256-gcm") == 0) {
+    return &g_mbedtlsGcmDesc;
+  }
+  return NULL;
+}
+
+static int mbedtlsCodecFreeCipher(void *cipher)
+{
+  (void)cipher;
+  return SQLITE_OK;
+}
+
+static const char *mbedtlsCodecGetCipherName(void *cipher)
+{
+  (void)cipher;
+  return "aes-256-gcm";
+}
+
+static int mbedtlsCodecGetKeySize(void *cipher)
+{
+  (void)cipher;
+  return MBEDTLS_CODEC_KEY_SIZE;
+}
+
+static int mbedtlsCodecGetIvSize(void *cipher)
+{
+  (void)cipher;
+  return MBEDTLS_CODEC_IV_SIZE;
+}
+
+static int mbedtlsCodecGetBlockSize(void *cipher)
+{
+  (void)cipher;
+  return 16;
+}
+
+static void *mbedtlsCodecGetCtx(void *cipher, int mode,
+                                unsigned char *key, unsigned char *initVector)
+{
+  MbedtlsGcmCtx *ctx;
+  int mbedtlsMode;
+
+  (void)cipher;
+  if (key == NULL || initVector == NULL) {
+    return NULL;
+  }
+  ctx = (MbedtlsGcmCtx *)sqlite3Malloc(sizeof(*ctx));
+  if (ctx == NULL) {
+    return NULL;
+  }
+  mbedtlsMode = (mode == CODEC_OPERATION_ENCRYPT)
+                    ? MBEDTLS_GCM_ENCRYPT : MBEDTLS_GCM_DECRYPT;
+  mbedtls_gcm_init(&ctx->gcm);
+  if (mbedtls_gcm_setkey(&ctx->gcm, MBEDTLS_CIPHER_ID_AES, key, 256) != 0 ||
+      mbedtls_gcm_starts(&ctx->gcm, mbedtlsMode,
+                         initVector, MBEDTLS_CODEC_IV_SIZE) != 0) {
+    mbedtls_gcm_free(&ctx->gcm);
+    sqlite3_free(ctx);
+    return NULL;
+  }
+  ctx->mode = mbedtlsMode;
+  return ctx;
+}
+
+static int mbedtlsCodecCipher(void *iCtx, Buffer *input, unsigned char *output)
+{
+  MbedtlsGcmCtx *ctx = (MbedtlsGcmCtx *)iCtx;
+  unsigned char tag[16];
+  size_t outLen = 0;
+  size_t finLen = 0;
+
+  if (ctx == NULL || input == NULL || input->buffer == NULL || output == NULL) {
+    return SQLITE_ERROR;
+  }
+  if (mbedtls_gcm_update(&ctx->gcm, input->buffer, (size_t)input->bufferSize,
+                         output, (size_t)input->bufferSize, &outLen) != 0) {
+    return SQLITE_ERROR;
+  }
+  /* 页布局不落 GCM tag（与手机 codec 一致），完整性由 codec 的 HMAC 保证。 */
+  if (mbedtls_gcm_finish(&ctx->gcm, output + outLen,
+                         (size_t)input->bufferSize - outLen,
+                         &finLen, tag, sizeof(tag)) != 0) {
+    return SQLITE_ERROR;
+  }
+  return (outLen + finLen == (size_t)input->bufferSize) ? SQLITE_OK : SQLITE_ERROR;
+}
+
+static void mbedtlsCodecFreeCtx(void *iCtx)
+{
+  MbedtlsGcmCtx *ctx = (MbedtlsGcmCtx *)iCtx;
+  if (ctx == NULL) {
+    return;
+  }
+  mbedtls_gcm_free(&ctx->gcm);
+  sqlite3_free(ctx);
+}
+
+static const mbedtls_md_info_t *mbedtlsCodecMdInfo(int algo)
+{
+  switch (algo) {
+    case CIPHER_HMAC_ALGORITHM_SHA1:
+      return mbedtls_md_info_from_type(MBEDTLS_MD_SHA1);
+    case CIPHER_HMAC_ALGORITHM_SHA256:
+      return mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+    case CIPHER_HMAC_ALGORITHM_SHA512:
+      return mbedtls_md_info_from_type(MBEDTLS_MD_SHA512);
+    default:
+      return NULL;
+  }
+}
+
+/* 供 hw_codec.c 的 rekey reserve 计算使用，语义与 OpenSSL/openHiTLS 版本一致。 */
+CODEC_STATIC int GetHmacSize(int hmacAlgo)
+{
+  switch (hmacAlgo) {
+    case CIPHER_HMAC_ALGORITHM_SHA1:
+      return 20;
+    case CIPHER_HMAC_ALGORITHM_SHA256:
+      return 32;
+    case CIPHER_HMAC_ALGORITHM_SHA512:
+      return 64;
+    default:
+      return 0;
+  }
+}
+
+static int mbedtlsCodecGetHmacSize(KeyContext *keyCtx)
+{
+  return GetHmacSize(keyCtx->codecConst.hmacAlgo);
+}
+
+static int mbedtlsCodecHmac(Buffer *key, Buffer *input1, Buffer *input2,
+                            Buffer *output, int hmacAlgo)
+{
+  const mbedtls_md_info_t *info = mbedtlsCodecMdInfo(hmacAlgo);
+  mbedtls_md_context_t md;
+  int rc;
+
+  if (info == NULL || key == NULL || input1 == NULL ||
+      input2 == NULL || output == NULL) {
+    return SQLITE_ERROR;
+  }
+  mbedtls_md_init(&md);
+  rc = mbedtls_md_setup(&md, info, 1);
+  if (rc == 0) {
+    rc = mbedtls_md_hmac_starts(&md, key->buffer, (size_t)key->bufferSize);
+  }
+  if (rc == 0) {
+    rc = mbedtls_md_hmac_update(&md, input1->buffer, (size_t)input1->bufferSize);
+  }
+  if (rc == 0) {
+    rc = mbedtls_md_hmac_update(&md, input2->buffer, (size_t)input2->bufferSize);
+  }
+  if (rc == 0) {
+    rc = mbedtls_md_hmac_finish(&md, output->buffer);
+  }
+  mbedtls_md_free(&md);
+  if (rc == 0) {
+    output->bufferSize = (int)mbedtls_md_get_size(info);
+  }
+  return rc == 0 ? SQLITE_OK : SQLITE_ERROR;
+}
+
+static void mbedtlsCodecKdf(Buffer *password, Buffer *salt, int workfactor,
+                            Buffer *key, int kdfAlgo)
+{
+  const mbedtls_md_info_t *info = mbedtlsCodecMdInfo(kdfAlgo);
+  int rc;
+
+  if (info == NULL || password == NULL || salt == NULL || key == NULL) {
+    return;
+  }
+  rc = mbedtls_pkcs5_pbkdf2_hmac_ext(mbedtls_md_get_type(info),
+                                     password->buffer, (size_t)password->bufferSize,
+                                     salt->buffer, (size_t)salt->bufferSize,
+                                     (unsigned int)workfactor,
+                                     (uint32_t)key->bufferSize, key->buffer);
+  if (rc != 0) {
+    (void)memset_s(key->buffer, (size_t)key->bufferSize, 0, (size_t)key->bufferSize);
+  }
+}
+
+CodecVtable g_mbedtlsCodecOps = {
+  mbedtlsCodecActive,
+  mbedtlsCodecDeactive,
+  mbedtlsCodecGetRandom,
+  mbedtlsCodecGetCipher,
+  mbedtlsCodecFreeCipher,
+  mbedtlsCodecGetCipherName,
+  mbedtlsCodecGetKeySize,
+  mbedtlsCodecGetIvSize,
+  mbedtlsCodecGetBlockSize,
+  mbedtlsCodecGetCtx,
+  mbedtlsCodecCipher,
+  mbedtlsCodecFreeCtx,
+  mbedtlsCodecGetHmacSize,
+  mbedtlsCodecHmac,
+  mbedtlsCodecKdf
+};
+#endif /* SQLITE_USE_MBEDTLS */
+/************** End file hw_codec_mbedtls.c *********************************/
 /************** Begin file hw_codec.c ***************************************/
 
 #include "securec.h"
@@ -262606,6 +262924,11 @@ CODEC_STATIC int CheckCodecRekeyConfig(CodecRekeyConfig *rekeyConfig)
 
 CODEC_STATIC int RekeyHandleWal(sqlite3 *db)
 {
+#ifdef SQLITE_OMIT_WAL
+  /* 穿戴 lite 构建关闭 WAL，rekey 不处理 WAL 文件。 */
+  (void)db;
+  return SQLITE_OK;
+#else
   Btree *p = db->aDb[0].pBt;
   if (unlikely(p == NULL || p->pBt == NULL || p->pBt->pPager == NULL)) {
     sqlite3_log(SQLITE_ERROR, "[rekey]PRAGMA pager error failed: %d");
@@ -262634,6 +262957,7 @@ CODEC_STATIC int RekeyHandleWal(sqlite3 *db)
     sqlite3_log(rc, "[rekey]checkpoint failed: %d", rc);
   }
   return rc;
+#endif
 }
 
 CODEC_STATIC int RekeyPrepare(CodecRekeyConfig *rekeyConfig, sqlite3 **rekeyDb)

@@ -29,6 +29,7 @@
             "components": [
                 "c_utils",
                 "icu",
+                "mbedtls",
                 "openssl",
                 "openhitls"
             ]

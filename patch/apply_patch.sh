@@ -41,6 +41,11 @@ fi
 echo "create patched_sqlite_dir: $dst_dir"
 mkdir -p $dst_dir
 
+# Convert dst_dir to an absolute path: the script later does "cd $dst_dir",
+# and the verification below must not resolve "$dst_dir/..." relative to the
+# already-changed working directory.
+dst_dir=$(cd "$dst_dir" && pwd)
+
 echo "copy $src_dir/* to $dst_dir/"
 cp -fa $src_dir/* $dst_dir
 
@@ -68,12 +73,25 @@ if [ ! -d "$ref_dir" ]; then
     exit 1
 fi
 
-# Verify patched source against reference directory
-echo "check whether the files in $dst_dir and $ref_dir are the same."
-diff_output=$(diff -r "$dst_dir" "$ref_dir") || true
-if [ -n "$diff_output" ]; then
+# Verify patched source against reference directory.
+# NOTE: $dst_dir is a full copy of the sqlite source tree, so it legitimately
+# contains extra files (BUILD.gn, bundle.json, patch/, ...) that are not part
+# of the reference directory. A whole-tree "diff -r" therefore always reports
+# differences. Verify file-by-file instead: every file tracked in the
+# reference directory must exist in $dst_dir with identical content.
+echo "check whether the patched files in $dst_dir match the reference directory."
+verify_failed=0
+while IFS= read -r f; do
+    if [ ! -f "$dst_dir/$f" ]; then
+        echo "missing patched file: $f"
+        verify_failed=1
+    elif ! cmp -s "$dst_dir/$f" "$ref_dir/$f"; then
+        echo "patched file mismatch: $f"
+        verify_failed=1
+    fi
+done < <(cd "$ref_dir" && find . -type f | sed 's|^\./||' | sort)
+if [ "$verify_failed" -ne 0 ]; then
     echo "patched source does not match reference directory."
-    echo "$diff_output"
     exit 1
 fi
 echo "patched source matches reference directory."
