@@ -89,11 +89,89 @@ ohos_unittest("libsqliteioguardenabletest") {
 }
 
 ###############################################################################
-group("unittest") {
-  testonly = true
+# Wearable "liteos" VFS port tests (src/sqlite3_os_liteos.c).
+# The amalgamation and the OS port are compiled with SQLITE_OS_OTHER=1 like
+# the wearable mini build; the OS layer is linked from the test binary, so
+# this target must not depend on //third_party/sqlite:sqlite.
+ohos_unittest("libsqliteliteosvfstest") {
+  module_out_path = module_output_path
+
+  sources = [
+    "./sqlite_liteos_vfs_test.cpp",
+    "$root_out_dir/patched_sqlite/src/sqlite3.c",
+    "$root_out_dir/patched_sqlite/src/sqlite3_os_liteos.c",
+  ]
+
+  defines = [
+    "SQLITE_OS_OTHER=1",
+    "SQLITE_THREADSAFE=1",
+  ]
+
+  include_dirs = [ "$root_out_dir/patched_sqlite/include" ]
+
+  configs = [ ":module_private_config" ]
+
+  external_deps = [
+    "c_utils:utils",
+    "googletest:gtest_main",
+  ]
 
   deps = [
-    ":libsqlittest",
-    ":libsqliteioguardenabletest",
+    "//third_party/sqlite/patch:apply_patch",
   ]
+}
+
+###############################################################################
+# Wearable mbedTLS codec backend tests (hw_codec_mbedtls.c in the amalgamation).
+# The amalgamation is compiled with SQLITE_USE_MBEDTLS like the wearable mini
+# codec build; the backend is linked from the test binary, so this target
+# must not depend on //third_party/sqlite:sqlite.
+ohos_unittest("libsqlitembedtlscodectest") {
+  module_out_path = module_output_path
+
+  sources = [
+    "./sqlite_mbedtls_codec_test.cpp",
+    "$root_out_dir/patched_sqlite/src/sqlite3.c",
+  ]
+
+  defines = [
+    "SQLITE_HAS_CODEC",
+    "SQLITE_CODEC_ATTACH_CHANGED",
+    "SQLITE_USE_MBEDTLS",
+  ]
+
+  include_dirs = [ "$root_out_dir/patched_sqlite/include" ]
+
+  configs = [ ":module_private_config" ]
+
+  external_deps = [
+    "c_utils:utils",
+    "googletest:gtest_main",
+    "mbedtls:mbedtls_shared",
+  ]
+
+  deps = [
+    "//third_party/sqlite/patch:apply_patch",
+  ]
+}
+
+###############################################################################
+if (defined(ohos_lite)) {
+  group("unittest") {
+    testonly = true
+    deps = [
+      ":libsqlitembedtlscodectest",
+      ":libsqliteioguardenabletest",
+      ":libsqliteliteosvfstest",
+      ":libsqlittest",
+    ]
+  }
+} else {
+  group("unittest") {
+    testonly = true
+    deps = [
+      ":libsqlittest",
+      ":libsqliteioguardenabletest",
+    ]
+  } 
 }

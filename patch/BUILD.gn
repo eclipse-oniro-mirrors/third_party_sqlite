@@ -11,35 +11,119 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import("//build/ohos.gni")
+if (defined(ohos_lite)) {
+  import("//build/lite/config/component/lite_component.gni")
 
-sqlite_src_dir = "//third_party/sqlite"
-sqlite_dst_dir = root_out_dir + "/patched_sqlite"
-sqlite_patch_dir = sqlite_src_dir + "/patch"
+  declare_args() {
+    sqlite_lite_codec = true
+  }
 
-action("apply_patch") {
-  visibility = [ "*" ]
-  script = "${sqlite_patch_dir}/apply_patch.sh"
-  inputs = [ 
-    "./all_sqlite.patch"
-  ]
-  outputs = [
-    "$sqlite_dst_dir/ext/misc/cksumvfs.c",
-    "$sqlite_dst_dir/src/shell.c",
-    "$sqlite_dst_dir/src/compressvfs.c",
-    "$sqlite_dst_dir/src/sqlite3.c",
-    "$sqlite_dst_dir/src/sqlite3icu.c",
-    "$sqlite_dst_dir/include/sqlite3ext.h",
-    "$sqlite_dst_dir/include/sqlite3.h",
-    "$sqlite_dst_dir/include/sqlite3sym.h",
-    "$sqlite_dst_dir/include/sqlite3icu.h",
-    "$sqlite_dst_dir/include/sqlite3tokenizer.h",
-    "$sqlite_dst_dir/include/querycache.h",
-  ]
+  config("sqlite_lite_config") {
+    include_dirs = [
+      "//third_party/sqlite/include",
+      "//third_party/bounds_checking_function/include",
+    ]
 
-  args = [
-    rebase_path(sqlite_src_dir, root_build_dir),
-    rebase_path(sqlite_dst_dir, root_build_dir),
-    rebase_path(sqlite_patch_dir, root_build_dir),
-  ]
-}
+    defines = [
+      "NDEBUG=1",
+      "SQLITE_OS_OTHER=1",
+      "SQLITE_THREADSAFE=1",
+      "SQLITE_TEMP_STORE=3",
+      "SQLITE_OMIT_LOAD_EXTENSION=1",
+      "SQLITE_OMIT_JSON=1",
+      "SQLITE_OMIT_DEPRECATED=1",
+      "SQLITE_OMIT_SHARED_CACHE=1",
+      "SQLITE_OMIT_TRACE=1",
+      "SQLITE_OMIT_DECLTYPE=1",
+      "SQLITE_OMIT_AUTHORIZATION=1",
+      "SQLITE_OMIT_PROGRESS_CALLBACK=1",
+      "SQLITE_OMIT_COMPILEOPTION_DIAGS=1",
+      "SQLITE_DEFAULT_MEMSTATUS=0",
+      "SQLITE_DEFAULT_PAGE_SIZE=1024",
+      "SQLITE_DEFAULT_CACHE_SIZE=-16",
+      "SQLITE_MAX_MMAP_SIZE=0",
+      "SQLITE_DISABLE_LFS=1",
+      "SQLITE_DEFAULT_FILE_FORMAT=4",
+      "SQLITE_DQS=0",
+      "SQLITE_SECURE_DELETE=1",
+    ]
+
+    if (sqlite_lite_codec) {
+      defines += [
+        "SQLITE_HAS_CODEC",
+        "SQLITE_CODEC_ATTACH_CHANGED",
+        "SQLITE_USE_MBEDTLS",
+        "FIT_DB_SQLITE_CODEC",
+      ]
+    }
+  }
+
+  lite_library("sqlite_lite") {
+    target_type = "static_library"
+
+    if (sqlite_lite_codec) {
+      sources = [
+        "patched_sqlite/src/sqlite3.c",
+        "patched_sqlite/src/sqlite3_os_liteos.c",
+      ]
+      deps = [ "//third_party/mbedtls:mbedtls" ]
+    } else {
+      sources = [
+        "../src/sqlite3.c",
+        "patched_sqlite/src/sqlite3_os_liteos.c",
+      ]
+    }
+
+    public_configs = [ ":sqlite_lite_config" ]
+
+    # SQLite produces a number of harmless warnings under -Wextra. The product
+    # currently does not enable -Werror, but suppress the noise so real issues
+    # remain visible in build logs.
+    cflags = [
+      "-Wno-float-equal",
+      "-Wno-unused-parameter",
+      "-Wno-sign-compare",
+      "-Wno-implicit-fallthrough",
+      "-Wno-missing-field-initializers",
+      "-Wno-unused-but-set-variable",
+    ]
+  }
+
+  lite_component("sqlite_lite_component") {
+    features = [ ":sqlite_lite" ]
+  }
+} else {
+  import("//build/ohos.gni")
+
+  sqlite_src_dir = "//third_party/sqlite"
+  sqlite_dst_dir = root_out_dir + "/patched_sqlite"
+  sqlite_patch_dir = sqlite_src_dir + "/patch"
+
+  action("apply_patch") {
+    visibility = [ "*" ]
+    script = "${sqlite_patch_dir}/apply_patch.sh"
+    inputs = [
+      "./all_sqlite.patch"
+    ]
+    outputs = [
+      "$sqlite_dst_dir/ext/misc/cksumvfs.c",
+      "$sqlite_dst_dir/src/shell.c",
+      "$sqlite_dst_dir/src/compressvfs.c",
+      "$sqlite_dst_dir/src/sqlite3.c",
+      "$sqlite_dst_dir/src/sqlite3_os_liteos.c",
+      "$sqlite_dst_dir/src/sqlite3icu.c",
+      "$sqlite_dst_dir/include/sqlite3ext.h",
+      "$sqlite_dst_dir/include/sqlite3.h",
+      "$sqlite_dst_dir/include/sqlite3sym.h",
+      "$sqlite_dst_dir/include/sqlite3icu.h",
+      "$sqlite_dst_dir/include/sqlite3tokenizer.h",
+      "$sqlite_dst_dir/include/querycache.h",
+    ]
+
+    args = [
+      rebase_path(sqlite_src_dir, root_build_dir),
+      rebase_path(sqlite_dst_dir, root_build_dir),
+      rebase_path(sqlite_patch_dir, root_build_dir),
+    ]
+  }
+}
