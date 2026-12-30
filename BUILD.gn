@@ -48,6 +48,7 @@ group("libsqlite") {
 
 ohos_shared_library("sqliteicu") {
   branch_protector_ret = "pac_ret"
+  branch_protector_frt = "bti"
   sources = [ "$sqlite_patched_dir/src/sqlite3icu.c" ]
 
   defines = [
@@ -93,6 +94,7 @@ ohos_shared_library("sqliteicu") {
 
 ohos_shared_library("sqlitecompressvfs") {
   branch_protector_ret = "pac_ret"
+  branch_protector_frt = "bti"
   sources = [ "$sqlite_patched_dir/src/compressvfs.c" ]
 
   defines = [
@@ -133,6 +135,7 @@ ohos_shared_library("sqlitecompressvfs") {
 
 ohos_shared_library("sqlite") {
   branch_protector_ret = "pac_ret"
+  branch_protector_frt = "bti"
   # libsqlite.so uses the openHiTLS crypto backend.
   sources = [
     "$sqlite_patched_dir/src/sqlite3.c",
